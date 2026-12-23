@@ -11,7 +11,7 @@ use tokio_postgres::Client;
 
 struct Col {
     name: String,
-    /// `format_type` without the length or precision (`character varying`, `integer`, `public.mood`): an explicit cast to `varchar(5)` would cut a
+    /// `format_type(type, -1)`: no length or precision, and `bpchar` for char(n), where a NULL modifier would give `character`, one letter long (`character varying`, `integer`, `public.mood`): an explicit cast to `varchar(5)` would cut a
     /// long value silently, while the assignment into the column rejects it.
     ty: String,
     /// Text and bytea keep an empty cell as an empty value.
@@ -31,7 +31,7 @@ fn bad(e: impl std::fmt::Display) -> BackendError {
 async fn columns(c: &Client, schema: &str, table: &str, wanted: &[String]) -> BackendResult<Vec<Col>> {
     let rows = c
         .query(
-            "SELECT a.attname, format_type(a.atttypid, NULL), t.typcategory::text, a.attgenerated::text, a.attidentity::text, \
+            "SELECT a.attname, format_type(a.atttypid, -1), t.typcategory::text, a.attgenerated::text, a.attidentity::text, \
                     COALESCE((SELECT true FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)), false) \
              FROM pg_attribute a JOIN pg_class r ON r.oid = a.attrelid JOIN pg_namespace n ON n.oid = r.relnamespace JOIN pg_type t ON t.oid = a.atttypid \
              WHERE n.nspname = $1 AND r.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped",

@@ -25,6 +25,6 @@ pub use objects::{drop_object_sql, object_script};
 pub use edit::{apply_changes, preview_changes};
 pub use export::{export_query, export_table};
 pub use import::{create_table_for_import, import_csv};
-pub use grid::{count_rows, estimate_count, fetch_cell, fetch_page, lookup, table_meta, PgMeta};
+pub use grid::{copies_of, count_rows, estimate_count, fetch_cell, fetch_page, lookup, table_meta, PgMeta};
 pub use roles::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role};
 pub use split::{split, statement_at, Statement};

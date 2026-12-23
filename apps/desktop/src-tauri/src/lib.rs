@@ -1222,11 +1222,17 @@ async fn build_plan(state: tauri::State<'_, AppState>, id: i64, op: PlanOp) -> R
             PlanOp::RenameDatabase { old, new, .. } => pp::rename_schema(&old, &new),
             PlanOp::DropTables { db, objects } => pp::drop_tables(&db, &objects),
             PlanOp::EmptyTables { db, objects } => pp::empty_tables(&db, &objects),
-            PlanOp::CopyTables { db, copies, with_data } => pp::copy_tables(&db, &copies, with_data),
+            PlanOp::CopyTables { db, copies, with_data } => pp::copy_tables(&db, &myq_postgres::copies_of(&pg, &db, &copies).await.map_err(err)?, with_data),
             PlanOp::RenameTable { db, from, to } => pp::rename_table(&db, &from, &to),
             PlanOp::AddPrefix { db, tables, prefix } => pp::add_prefix(&db, &tables, &prefix),
             PlanOp::ReplacePrefix { db, tables, old, new } => pp::replace_prefix(&db, &tables, &old, &new),
-            PlanOp::CopyWithPrefix { db, tables, prefix, with_data } => pp::copy_with_prefix(&db, &tables, &prefix, with_data),
+            PlanOp::CopyWithPrefix { db, tables, prefix, with_data } => {
+                if prefix.is_empty() {
+                    return Err("the prefix is empty".into());
+                }
+                let copies: Vec<(String, String)> = tables.iter().map(|t| (t.clone(), format!("{prefix}{t}"))).collect();
+                pp::copy_tables(&db, &myq_postgres::copies_of(&pg, &db, &copies).await.map_err(err)?, with_data)
+            }
             _ => Err("This operation is not available for PostgreSQL; run it as SQL.".into()),
         };
     }

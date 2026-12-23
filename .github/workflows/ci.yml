@@ -91,6 +91,7 @@ jobs:
         shell: bash
         env:
           MYLODB_TEST_PG_PORT: "5432"
+          MYLODB_TEST_PG_ALTER_SYSTEM: "1" # this server is thrown away afterwards
           MYLODB_PG_BIN: /usr/lib/postgresql/${{ matrix.version }}/bin
 
   # The React app: type check and every UI suite against the fake Tauri bridge in e2e/mock.js.

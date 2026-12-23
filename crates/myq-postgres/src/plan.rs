@@ -82,16 +82,34 @@ pub fn empty_tables(schema: &str, objects: &[(String, bool)]) -> PlanResult {
     Ok(vec![format!("TRUNCATE TABLE {} RESTART IDENTITY;", objects.iter().map(|o| qualified(schema, &o.0)).collect::<Vec<_>>().join(", "))])
 }
 
-pub fn copy_tables(schema: &str, copies: &[(String, String)], with_data: bool) -> PlanResult {
-    nonempty(&copies.iter().map(|c| c.1.clone()).collect::<Vec<_>>(), "new table")?;
-    if let Some(c) = copies.iter().find(|c| c.0 == c.1) {
-        return Err(format!("\"{}\" cannot be copied onto itself", c.0));
+/// A table to copy and what copying its rows needs to know about its columns.
+pub struct Copy {
+    pub from: String,
+    pub to: String,
+    /// The columns that can be written (all but the generated ones).
+    pub columns: Vec<String>,
+    /// The identity column, whose numbering must go on after the copied rows.
+    pub identity: Option<String>,
+}
+
+/// Copy each table within `schema`: structure with indexes, and the rows when `with_data`.
+pub fn copy_tables(schema: &str, copies: &[Copy], with_data: bool) -> PlanResult {
+    nonempty(&copies.iter().map(|c| c.to.clone()).collect::<Vec<_>>(), "new table")?;
+    if let Some(c) = copies.iter().find(|c| c.from == c.to) {
+        return Err(format!("\"{}\" cannot be copied onto itself", c.from));
     }
     let mut out = Vec::new();
-    for (from, to) in copies {
-        out.push(format!("CREATE TABLE {} (LIKE {} INCLUDING ALL);", qualified(schema, to), qualified(schema, from)));
-        if with_data {
-            out.push(format!("INSERT INTO {} SELECT * FROM {};", qualified(schema, to), qualified(schema, from)));
+    for c in copies {
+        let (from, to) = (qualified(schema, &c.from), qualified(schema, &c.to));
+        out.push(format!("CREATE TABLE {to} (LIKE {from} INCLUDING ALL);"));
+        if with_data && !c.columns.is_empty() {
+            let list = c.columns.iter().map(|n| qi(n)).collect::<Vec<_>>().join(", ");
+            out.push(format!("INSERT INTO {to} ({list}) OVERRIDING SYSTEM VALUE SELECT {list} FROM {from};"));
+            if let Some(id) = &c.identity {
+                let text = |s: &str| format!("'{}'", s.replace('\'', "''"));
+                let col = qi(id);
+                out.push(format!("SELECT setval(pg_get_serial_sequence({}, {}), COALESCE(max({col}), 1), max({col}) IS NOT NULL) FROM {to};", text(&to), text(id)));
+            }
         }
     }
     Ok(out)
@@ -128,14 +146,6 @@ pub fn replace_prefix(schema: &str, tables: &[String], old: &str, new: &str) -> 
     Ok(rename_all(schema, &pairs))
 }
 
-pub fn copy_with_prefix(schema: &str, tables: &[String], prefix: &str, with_data: bool) -> PlanResult {
-    nonempty(tables, "table")?;
-    if prefix.is_empty() {
-        return Err("the prefix is empty".into());
-    }
-    copy_tables(schema, &tables.iter().map(|t| (t.clone(), format!("{prefix}{t}"))).collect::<Vec<_>>(), with_data)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,7 +158,10 @@ mod tests {
         assert_eq!(drop_tables("s", &[("t".into(), false), ("v".into(), true)]).unwrap(), ["DROP TABLE \"s\".\"t\";", "DROP VIEW \"s\".\"v\";"]);
         assert_eq!(empty_tables("s", &[("a".into(), false), ("b".into(), false)]).unwrap(), ["TRUNCATE TABLE \"s\".\"a\", \"s\".\"b\" RESTART IDENTITY;"]);
         assert!(empty_tables("s", &[("v".into(), true)]).is_err());
-        assert_eq!(copy_tables("s", &[("a".into(), "b".into())], true).unwrap(), ["CREATE TABLE \"s\".\"b\" (LIKE \"s\".\"a\" INCLUDING ALL);", "INSERT INTO \"s\".\"b\" SELECT * FROM \"s\".\"a\";"]);
+let copy = |identity: Option<&str>| [Copy { from: "a".into(), to: "b".into(), columns: vec!["id".into(), "x".into()], identity: identity.map(Into::into) }];
+        assert_eq!(copy_tables("s", &copy(None), false).unwrap(), ["CREATE TABLE \"s\".\"b\" (LIKE \"s\".\"a\" INCLUDING ALL);"]);
+        assert_eq!(copy_tables("s", &copy(None), true).unwrap()[1], "INSERT INTO \"s\".\"b\" (\"id\", \"x\") OVERRIDING SYSTEM VALUE SELECT \"id\", \"x\" FROM \"s\".\"a\";");
+        assert!(copy_tables("s", &copy(Some("id")), true).unwrap()[2].contains("setval(pg_get_serial_sequence('\"s\".\"b\"', 'id')"));
         assert_eq!(replace_prefix("s", &["old_a".into(), "other".into()], "old_", "new_").unwrap(), ["ALTER TABLE \"s\".\"old_a\" RENAME TO \"new_a\";"]);
         assert!(add_prefix("s", &["a".into(), "a".into()], "x_").is_err());
     }

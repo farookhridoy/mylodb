@@ -171,7 +171,7 @@ export default function StructurePage(props: {
         <div className="admin-row" style={{ marginBottom: 8 }}>
           <input placeholder="New name" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} disabled={props.readOnly} aria-label={props.postgres ? "Rename schema to" : "Rename database to"} />
           <button disabled={props.readOnly || !renameTo.trim() || renameTo.trim() === db}
-                  onClick={() => props.onPlan({ op: "rename_database", old: db, new: renameTo.trim(), collation: null }, { title: `Rename database ${db}`, confirmLabel: "Rename", summary: "MySQL cannot rename a database: the tables are moved to a new one and this one is dropped.", after: () => props.onDatabaseGone(db) })}>Rename</button>
+                  onClick={() => props.onPlan({ op: "rename_database", old: db, new: renameTo.trim(), collation: null }, { title: `Rename ${props.postgres ? "schema" : "database"} ${db}`, confirmLabel: "Rename", summary: props.postgres ? "Queries and functions that name the schema in their text are not changed." : "MySQL cannot rename a database: the tables are moved to a new one and this one is dropped.", after: () => props.onDatabaseGone(db) })}>Rename</button>
         </div>
         {!props.postgres && <>
         <div className="admin-row" style={{ marginBottom: 8 }}>

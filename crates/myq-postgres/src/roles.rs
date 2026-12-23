@@ -36,7 +36,7 @@ pub struct Role {
 /// What a role may do with one object.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Grant {
-    /// `table` (tables, views, sequences), `schema` or `database`.
+    /// `table` (tables and views), `schema` or `database`.
     pub kind: String,
     /// The schema of a table, or the schema itself. Empty for a database.
     pub schema: String,
@@ -45,7 +45,8 @@ pub struct Grant {
     pub privileges: Vec<String>,
 }
 
-const TABLE: [&str; 7] = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"];
+/// MAINTAIN is new in PostgreSQL 17 and part of GRANT ALL there.
+const TABLE: [&str; 8] = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
 const SCHEMA: [&str; 2] = ["USAGE", "CREATE"];
 const DATABASE: [&str; 3] = ["CONNECT", "CREATE", "TEMPORARY"];
 
@@ -104,15 +105,30 @@ pub fn grant_statements(role: &str, current: &[Grant], desired: &[Grant]) -> Bac
     Ok(out)
 }
 
-fn attributes(r: &Role) -> String {
-    let yes = |on: bool, word: &str| if on { word.to_string() } else { format!("NO{word}") };
-    let mut parts = vec![yes(r.login, "LOGIN"), yes(r.superuser, "SUPERUSER"), yes(r.createdb, "CREATEDB"), yes(r.createrole, "CREATEROLE"), yes(r.replication, "REPLICATION"), yes(r.inherit, "INHERIT")];
-    parts.push(format!("CONNECTION LIMIT {}", if r.connection_limit < 0 { -1 } else { r.connection_limit }));
-    parts.push(match r.valid_until.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(t) => format!("VALID UNTIL '{}'", t.replace('\'', "''")),
-        None => "VALID UNTIL 'infinity'".into(),
-    });
-    parts.join(" ")
+/// Only what differs from `from`: naming an attribute at all needs the right to change it, so `NOSUPERUSER` would be refused to an
+/// administrator who is not a superuser (every hosted PostgreSQL).
+fn attributes(from: &Role, r: &Role) -> Vec<String> {
+    let mut parts = Vec::new();
+    for (was, on, word) in [
+        (from.login, r.login, "LOGIN"),
+        (from.superuser, r.superuser, "SUPERUSER"),
+        (from.createdb, r.createdb, "CREATEDB"),
+        (from.createrole, r.createrole, "CREATEROLE"),
+        (from.replication, r.replication, "REPLICATION"),
+        (from.inherit, r.inherit, "INHERIT"),
+    ] {
+        if was != on {
+            parts.push(format!("{}{word}", if on { "" } else { "NO" }));
+        }
+    }
+    if from.connection_limit.max(-1) != r.connection_limit.max(-1) {
+        parts.push(format!("CONNECTION LIMIT {}", r.connection_limit.max(-1)));
+    }
+    let until = |r: &Role| r.valid_until.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if until(from) != until(r) {
+        parts.push(format!("VALID UNTIL '{}'", until(r).unwrap_or_else(|| "infinity".into()).replace('\'', "''")));
+    }
+    parts
 }
 
 /// The statements for creating (`original` is `None`) or changing a role, without its privileges. A new password is written as `'••••'` when
@@ -126,28 +142,23 @@ pub fn role_statements(original: Option<&Role>, desired: &Role, password: Option
     }
     let pw = password.filter(|p| !p.is_empty()).map(|p| if mask { "'••••••••'".to_string() } else { format!("'{}'", p.replace('\'', "''")) });
     let mut out = Vec::new();
-    let name = qi(&desired.name);
-    let mut target = name.clone();
+    let target = qi(&desired.name);
+    // what CREATE ROLE gives when nothing is said
+    let plain = Role { inherit: true, connection_limit: -1, ..Default::default() };
+    let mut parts = attributes(original.unwrap_or(&plain), desired);
+    parts.extend(pw.map(|p| format!("PASSWORD {p}")));
+    let with = if parts.is_empty() { String::new() } else { format!(" WITH {}", parts.join(" ")) };
     match original {
-        None => {
-            out.push(format!("CREATE ROLE {name} WITH {}{};", attributes(desired), pw.map(|p| format!(" PASSWORD {p}")).unwrap_or_default()));
-        }
+        None => out.push(format!("CREATE ROLE {target}{with};")),
         Some(o) => {
             if o.name != desired.name {
-                out.push(format!("ALTER ROLE {} RENAME TO {name};", qi(&o.name)));
+                out.push(format!("ALTER ROLE {} RENAME TO {target};", qi(&o.name)));
             }
-            let mut same = o.clone();
-            same.name = desired.name.clone();
-            same.member_of = desired.member_of.clone();
-            same.system = false;
-            let mut wanted = desired.clone();
-            wanted.system = false;
-            if same != wanted || pw.is_some() {
-                out.push(format!("ALTER ROLE {target} WITH {}{};", attributes(desired), pw.map(|p| format!(" PASSWORD {p}")).unwrap_or_default()));
+            if !parts.is_empty() {
+                out.push(format!("ALTER ROLE {target}{with};"));
             }
         }
     }
-    target = name;
     let have: BTreeSet<&String> = original.map(|o| o.member_of.iter().collect()).unwrap_or_default();
     let want: BTreeSet<&String> = desired.member_of.iter().collect();
     for g in want.difference(&have) {
@@ -168,7 +179,7 @@ pub async fn list_roles(b: &PgBackend) -> BackendResult<Vec<Role>> {
         .query(
             "SELECT r.rolname, r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolinherit, r.rolconnlimit, \
                     CASE WHEN r.rolvaliduntil IS NULL OR r.rolvaliduntil = 'infinity' THEN NULL ELSE r.rolvaliduntil::text END, \
-                    COALESCE((SELECT array_agg(g.rolname ORDER BY g.rolname) FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '{}') \
+                    COALESCE((SELECT array_agg(DISTINCT g.rolname::text ORDER BY g.rolname::text) FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '{}') \
              FROM pg_roles r ORDER BY r.rolname",
             &[],
         )
@@ -194,7 +205,7 @@ pub async fn list_roles(b: &PgBackend) -> BackendResult<Vec<Role>> {
         .collect())
 }
 
-/// The privileges `role` was granted directly on schemas, tables (and views, sequences) and this database.
+/// The privileges `role` was granted directly on schemas, tables (and views) and this database.
 pub async fn grants_of(b: &PgBackend, role: &str) -> BackendResult<Vec<Grant>> {
     let rows = b
         .query(
@@ -256,14 +267,14 @@ mod tests {
     fn roles_are_created_and_altered_with_every_attribute_named() {
         let r = Role { name: "ann".into(), login: true, inherit: true, connection_limit: -1, member_of: vec!["staff".into()], ..Default::default() };
         let s = role_statements(None, &r, Some("it's"), false).unwrap();
-        assert_eq!(s[0], "CREATE ROLE \"ann\" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT CONNECTION LIMIT -1 VALID UNTIL 'infinity' PASSWORD 'it''s';");
+        assert_eq!(s[0], "CREATE ROLE \"ann\" WITH LOGIN PASSWORD 'it''s';");
         assert_eq!(s[1], "GRANT \"staff\" TO \"ann\";");
         assert!(role_statements(None, &r, Some("secret"), true).unwrap()[0].contains("PASSWORD '••••••••'"));
         let mut changed = r.clone();
         changed.createdb = true;
         changed.member_of.clear();
         let s = role_statements(Some(&r), &changed, None, false).unwrap();
-        assert!(s[0].starts_with("ALTER ROLE \"ann\" WITH LOGIN NOSUPERUSER CREATEDB"));
+        assert_eq!(s[0], "ALTER ROLE \"ann\" WITH CREATEDB;");
         assert_eq!(s[1], "REVOKE \"staff\" FROM \"ann\";");
         assert!(role_statements(Some(&r), &r, None, false).unwrap().is_empty());
         assert!(role_statements(None, &Role { name: "pg_x".into(), ..Default::default() }, None, false).is_err());

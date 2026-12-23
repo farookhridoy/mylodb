@@ -9,6 +9,8 @@ const PRIVS: Record<PgGrant["kind"], string[]> = {
   schema: ["USAGE", "CREATE"],
   database: ["CONNECT", "CREATE", "TEMPORARY"],
 };
+/** MAINTAIN exists from PostgreSQL 17 on: offered where the role already holds it. */
+const privsOf = (g: PgGrant, before: PgGrant[]) => (g.kind === "table" && before.some((b) => keyOf(b) === keyOf(g) && b.privileges.includes("MAINTAIN")) ? [...PRIVS.table, "MAINTAIN"] : PRIVS[g.kind]);
 const keyOf = (g: PgGrant) => `${g.kind}:${g.schema}.${g.name}`;
 const label = (g: PgGrant) => (g.kind === "table" ? `Table ${g.schema}.${g.name}` : g.kind === "schema" ? `Schema ${g.schema}` : `Database ${g.name}`);
 const blank = (): PgRole => ({ name: "", login: true, superuser: false, createdb: false, createrole: false, replication: false, inherit: true, connection_limit: -1, valid_until: null, member_of: [], system: false });
@@ -23,14 +25,16 @@ export default function PgRoles(props: { connectionId: number; nodes: Node[]; re
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [sql, setSql] = useState<string[] | null>(null);
+  // the reviewed SQL counts only for the exact draft it was made from: any later edit has to be reviewed again before it can run
+  const [plan, setPlan] = useState<{ draft: Draft; sql: string[] } | null>(null);
+  const sql = plan && plan.draft === draft ? plan.sql : null;
   const [confirmDrop, setConfirmDrop] = useState(false);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState<{ kind: PgGrant["kind"]; schema: string; table: string } | null>(null);
 
   const schemas = useMemo(() => props.nodes.filter((n) => n.kind === "database").map((n) => n.name), [props.nodes]);
   const tablesOf = (s: string) => props.nodes.filter((n) => n.database === s && (n.kind === "table" || n.kind === "view")).map((n) => n.name);
-  const dbName = props.databaseName;
+  const dbName = props.databaseName || "postgres"; // the database an empty connection setting means
 
   const reload = useCallback(async () => {
     try { setRoles(await pgRoleApi.list(cid)); setError(null); } catch (e) { setError(describeError(e)); }
@@ -38,7 +42,7 @@ export default function PgRoles(props: { connectionId: number; nodes: Node[]; re
   useEffect(() => { reload(); }, [reload]);
 
   const choose = async (r: PgRole) => {
-    setNotice(null); setSql(null);
+    setNotice(null);
     try {
       const grants = await pgRoleApi.grants(cid, r.name);
       setDraft({ original: r, role: structuredClone(r), password: "", before: grants, grants: structuredClone(grants) });
@@ -53,7 +57,7 @@ export default function PgRoles(props: { connectionId: number; nodes: Node[]; re
 
   const preview = async () => {
     if (!draft) return;
-    try { setSql(await pgRoleApi.preview(...args(draft))); setError(null); } catch (e) { setSql(null); setError(describeError(e)); }
+    try { const statements = await pgRoleApi.preview(...args(draft)); setPlan({ draft, sql: statements }); setError(null); } catch (e) { setPlan(null); setError(describeError(e)); }
   };
   const apply = async () => {
     if (!draft) return;
@@ -61,14 +65,14 @@ export default function PgRoles(props: { connectionId: number; nodes: Node[]; re
     try {
       await pgRoleApi.apply(...args(draft));
       setNotice(draft.original ? `Role ${draft.role.name} changed.` : `Role ${draft.role.name} created.`);
-      setSql(null); setDraft(null); await reload();
+      setDraft(null); await reload();
     } catch (e) { setError(describeError(e)); }
     setBusy(false);
   };
   const drop = async () => {
     if (!draft?.original) return;
     setConfirmDrop(false);
-    try { await pgRoleApi.drop(cid, draft.original.name); setNotice(`Role ${draft.original.name} dropped.`); setDraft(null); setSql(null); await reload(); } catch (e) { setError(describeError(e)); }
+    try { await pgRoleApi.drop(cid, draft.original.name); setNotice(`Role ${draft.original.name} dropped.`); setDraft(null); await reload(); } catch (e) { setError(describeError(e)); }
   };
 
   const toggle = (g: PgGrant, p: string, on: boolean) => draft && setDraft({
@@ -93,7 +97,7 @@ export default function PgRoles(props: { connectionId: number; nodes: Node[]; re
       <div style={{ width: 240, display: "flex", flexDirection: "column", gap: 6 }}>
         <div className="dg-toolbar">
           <input placeholder="Filter roles…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          <button title="New role" aria-label="New role" disabled={props.readOnly} onClick={() => { setNotice(null); setSql(null); setDraft({ original: null, role: blank(), password: "", before: [], grants: [] }); }}><Icon name="plus" size={12} /></button>
+          <button title="New role" aria-label="New role" disabled={props.readOnly} onClick={() => { setNotice(null); setDraft({ original: null, role: blank(), password: "", before: [], grants: [] }); }}><Icon name="plus" size={12} /></button>
         </div>
         <div className="dg-scroll" aria-label="Roles">
           {shown.map((r) => (
@@ -135,7 +139,7 @@ export default function PgRoles(props: { connectionId: number; nodes: Node[]; re
                 {draft.grants.map((g) => (
                   <tr key={keyOf(g)}>
                     <td>{label(g)}</td>
-                    <td>{PRIVS[g.kind].map((p) => <label key={p} className="check" style={{ marginRight: 10 }}><input type="checkbox" disabled={readOnly} checked={g.privileges.includes(p)} onChange={(e) => toggle(g, p, e.target.checked)} /> {p}</label>)}</td>
+                    <td>{privsOf(g, draft.before).map((p) => <label key={p} className="check" style={{ marginRight: 10 }}><input type="checkbox" disabled={readOnly} checked={g.privileges.includes(p)} onChange={(e) => toggle(g, p, e.target.checked)} /> {p}</label>)}</td>
                     <td><button className="mini" title="Remove all privileges on this object" aria-label="Remove object" disabled={readOnly} onClick={() => remove(g)}><Icon name="close" size={10} /></button></td>
                   </tr>
                 ))}

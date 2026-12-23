@@ -123,10 +123,21 @@ pub async fn kill(b: &PgBackend, pid: u64, kind: KillKind) -> BackendResult<()> 
     }
 }
 
-/// `pg_settings`, with the unit joined to the value and where each value came from.
+/// `pg_settings` with each value as the server writes it (`128MB`), which is also a form it accepts back, and where it came from.
 pub async fn settings(b: &PgBackend) -> BackendResult<Vec<Variable>> {
-    let rows = b.query("SELECT name, setting || COALESCE(' ' || unit, ''), source FROM pg_settings ORDER BY name", &[]).await?;
+    let rows = b.query("SELECT name, COALESCE(current_setting(name, true), setting), source FROM pg_settings ORDER BY name", &[]).await?;
     Ok(rows.iter().map(|r| Variable { name: s(r, 0), value: s(r, 1), source: Some(s(r, 2)) }).collect())
+}
+
+/// Settings that hold a list: each item is a value of its own, since one quoted text would be one item with commas in it.
+const LISTS: [&str; 7] = ["search_path", "shared_preload_libraries", "session_preload_libraries", "local_preload_libraries", "temp_tablespaces", "unix_socket_directories", "createrole_self_grant"];
+
+fn setting_literal(name: &str, value: &str) -> String {
+    let quote = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    if LISTS.contains(&name) && !value.trim().is_empty() {
+        return value.split(',').map(|v| quote(v.trim().trim_matches('"'))).collect::<Vec<_>>().join(", ");
+    }
+    quote(value.trim())
 }
 
 /// `ALTER SYSTEM SET` and a reload. The change is stored for every session; a setting that needs a restart says so.
@@ -134,7 +145,7 @@ pub async fn set_setting(b: &PgBackend, name: &str, value: &str) -> BackendResul
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
         return Err(bad(format!("\"{name}\" is not a valid setting name")));
     }
-    let literal = format!("'{}'", value.trim().replace('\'', "''"));
+    let literal = setting_literal(name, value);
     let c = b.checkout().await?;
     let r = async {
         let ctx: Option<String> = c.query_opt("SELECT context FROM pg_settings WHERE name = $1", &[&name]).await.map_err(explain)?.map(|r| r.get(0));
@@ -142,7 +153,9 @@ pub async fn set_setting(b: &PgBackend, name: &str, value: &str) -> BackendResul
         if ctx == "internal" {
             return Err(bad(format!("\"{name}\" is fixed when the server is built and cannot be changed")));
         }
-        c.batch_execute(&format!("ALTER SYSTEM SET {name} = {literal}; SELECT pg_reload_conf()")).await.map_err(explain)?;
+        // two calls: statements sent together form a transaction, where ALTER SYSTEM is refused
+        c.batch_execute(&format!("ALTER SYSTEM SET {name} = {literal}")).await.map_err(explain)?;
+        c.batch_execute("SELECT pg_reload_conf()").await.map_err(explain)?;
         Ok(if ctx == "postmaster" { vec![format!("\"{name}\" changes only after the server restarts")] } else { vec![] })
     }
     .await;
@@ -263,4 +276,17 @@ pub async fn schema_sizes(b: &PgBackend) -> BackendResult<Vec<(String, u64, u64)
         )
         .await?;
     Ok(rows.iter().map(|r| (s(r, 0), s(r, 1).parse().unwrap_or(0), s(r, 2).parse().unwrap_or(0))).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::setting_literal;
+
+    #[test]
+    fn list_settings_keep_their_items_apart() {
+        assert_eq!(setting_literal("search_path", "\"$user\", public"), "'$user', 'public'");
+        assert_eq!(setting_literal("work_mem", " 8MB "), "'8MB'");
+        assert_eq!(setting_literal("log_line_prefix", "a, it's"), "'a, it''s'");
+        assert_eq!(setting_literal("shared_preload_libraries", ""), "''");
+    }
 }

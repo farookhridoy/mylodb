@@ -365,6 +365,22 @@ pub async fn fetch_page(b: &PgBackend, m: &PgMeta, spec: &PageSpec) -> Result<Pa
     Ok(Page { columns, rows, long_cells, has_more, has_prev, keyset: key_cols.is_some(), first_key, last_key, elapsed_ms: started.elapsed().as_millis() as u64, sql })
 }
 
+/// What the copy statements need to know about each `(from, to)` table's columns.
+pub async fn copies_of(b: &PgBackend, schema: &str, pairs: &[(String, String)]) -> Result<Vec<crate::plan::Copy>> {
+    let mut out = Vec::new();
+    for (from, to) in pairs {
+        let m = table_meta(b, schema, from).await?;
+        let columns = &m.meta.columns;
+        out.push(crate::plan::Copy {
+            from: from.clone(),
+            to: to.clone(),
+            columns: columns.iter().filter(|c| c.extra != "stored generated").map(|c| c.name.clone()).collect(),
+            identity: columns.iter().find(|c| c.extra.starts_with("identity")).map(|c| c.name.clone()),
+        });
+    }
+    Ok(out)
+}
+
 /// Exact count. `token` lets a long one be cancelled.
 pub async fn count_rows(b: &PgBackend, m: &PgMeta, filters: &[ColumnFilter], where_sql: Option<&str>, token: Option<Arc<CancelToken>>) -> Result<u64> {
     let (cond, values) = where_clause(m, filters, where_sql)?;

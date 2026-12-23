@@ -5,7 +5,7 @@
 use crate::backend::{explain, CancelToken, PgBackend};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use myq_core::{ColumnInfo, Dialect, Postgres};
-use myq_data::{Assign, CellData, CellValue, ColumnFilter, ColumnMeta, ForeignKey, LookupItem, Op, Page, PageSpec, TableMeta, CELL_PREVIEW, FETCH_CELL_MAX, MAX_PAGE};
+use myq_data::{Assign, CellData, CellValue, ColumnFilter, ColumnMeta, Cursor, ForeignKey, LookupItem, Op, Page, PageSpec, TableMeta, CELL_PREVIEW, FETCH_CELL_MAX, MAX_PAGE};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -252,11 +252,46 @@ fn row_texts(row: &Row, n: usize) -> Vec<Option<String>> {
     (0..n).map(|i| row.get(i)).collect()
 }
 
-/// One page of rows. Paging is by `OFFSET` (no keyset cursor): `keyset` is reported as false so the grid does the same.
+/// Types whose values keyset paging compares exactly, the same set as for MySQL plus `uuid`.
+fn keyset_columns(m: &PgMeta) -> Option<Vec<&ColumnMeta>> {
+    if m.meta.is_view || m.meta.primary_key.is_empty() {
+        return None;
+    }
+    let usable = |c: &ColumnMeta| {
+        !c.binary && matches!(c.data_type.to_ascii_lowercase().as_str(), "smallint" | "int" | "bigint" | "char" | "varchar" | "text" | "date" | "datetime" | "timestamp" | "uuid")
+    };
+    m.meta.primary_key.iter().map(|n| m.meta.columns.iter().find(|c| &c.name == n).filter(|c| usable(c))).collect()
+}
+
+/// One page of rows, by `OFFSET`, or by key position when the request carries a cursor (the table's key is then the order, and the
+/// server seeks to the key instead of reading and discarding every row before the page).
 pub async fn fetch_page(b: &PgBackend, m: &PgMeta, spec: &PageSpec) -> Result<Page> {
     let started = Instant::now();
-    let (cond, values) = where_clause(m, &spec.filters, spec.where_sql.as_deref())?;
-    let order = order_clause(m, spec)?;
+    let (mut cond, mut values) = where_clause(m, &spec.filters, spec.where_sql.as_deref())?;
+    let key_cols = keyset_columns(m).filter(|_| spec.sort.is_empty());
+    let mut order = order_clause(m, spec)?;
+    let mut offset = spec.offset;
+    let mut reverse = false;
+    if let Some(cursor) = &spec.cursor {
+        let cols = key_cols.as_ref().ok_or_else(|| "keyset paging is not available for this table or sort order".to_string())?;
+        let names: Vec<String> = cols.iter().map(|c| format!("t.{}", q(&c.name))).collect();
+        reverse = !matches!(cursor, Cursor::After(_));
+        order = format!(" ORDER BY {}", names.iter().map(|n| if reverse { format!("{n} DESC") } else { n.clone() }).collect::<Vec<_>>().join(", "));
+        offset = 0;
+        if let Cursor::After(key) | Cursor::Before(key) = cursor {
+            if key.len() != cols.len() {
+                return Err(format!("the cursor has {} key value(s) but the primary key has {} column(s)", key.len(), cols.len()));
+            }
+            let mut typed = Vec::new();
+            for (c, v) in cols.iter().zip(key) {
+                values.push(v.clone());
+                typed.push(m.typed(&c.name, values.len()));
+            }
+            let op = if matches!(cursor, Cursor::After(_)) { ">" } else { "<" };
+            let keyed = format!("({}) {op} ({})", names.join(", "), typed.join(", "));
+            cond = if cond.is_empty() { format!(" WHERE {keyed}") } else { format!("{cond} AND {keyed}") };
+        }
+    }
     let limit = if spec.limit == 0 { 500 } else { spec.limit.min(MAX_PAGE) };
     // long values are cut on the server, one character past the preview, so that the cut is noticed
     let list: Vec<String> = m
@@ -272,20 +307,19 @@ pub async fn fetch_page(b: &PgBackend, m: &PgMeta, spec: &PageSpec) -> Result<Pa
             }
         })
         .collect();
-    let sql = format!("SELECT {} FROM {} AS t{cond}{order} {}", list.join(", "), m.qualified(), Postgres.limit_offset(u64::from(limit) + 1, spec.offset));
+    let sql = format!("SELECT {} FROM {} AS t{cond}{order} {}", list.join(", "), m.qualified(), Postgres.limit_offset(u64::from(limit) + 1, offset));
     let c = b.reading().await.map_err(|e| e.0)?;
     let found = c.query(&sql, &params(&values)).await.map_err(err);
     b.give_back(c).await;
     let found = found?;
     let n = m.meta.columns.len();
-    let has_more = found.len() > limit as usize;
-    let mut long_cells = Vec::new();
-    let rows = found
+    let extra = found.len() > limit as usize;
+    let mut raw: Vec<(Vec<Option<String>>, Vec<usize>)> = found
         .iter()
         .take(limit as usize)
-        .enumerate()
-        .map(|(r, row)| {
+        .map(|row| {
             let mut cells = row_texts(row, n);
+            let mut cut_cells = Vec::new();
             for (i, cell) in cells.iter_mut().enumerate() {
                 if let Some(t) = cell {
                     if t.len() > CELL_PREVIEW {
@@ -294,15 +328,41 @@ pub async fn fetch_page(b: &PgBackend, m: &PgMeta, spec: &PageSpec) -> Result<Pa
                             cut -= 1;
                         }
                         t.truncate(cut);
-                        long_cells.push((r, i));
+                        cut_cells.push(i);
                     }
                 }
             }
-            cells
+            (cells, cut_cells)
         })
         .collect();
-    let columns = m.meta.columns.iter().map(|c| ColumnInfo { name: c.name.clone(), type_name: c.column_type.clone(), binary: c.binary }).collect();
-    Ok(Page { columns, rows, long_cells, has_more, has_prev: spec.offset > 0, keyset: false, first_key: None, last_key: None, elapsed_ms: started.elapsed().as_millis() as u64, sql })
+    if reverse {
+        raw.reverse();
+    }
+    let mut rows = Vec::with_capacity(raw.len());
+    let mut long_cells = Vec::new();
+    for (cells, cut) in raw {
+        long_cells.extend(cut.into_iter().map(|c| (rows.len(), c)));
+        rows.push(cells);
+    }
+    let columns: Vec<ColumnInfo> = m.meta.columns.iter().map(|c| ColumnInfo { name: c.name.clone(), type_name: c.column_type.clone(), binary: c.binary }).collect();
+    // keyset bookkeeping: the key of the first and last row, unless a key cell was cut short
+    let key_of = |r: usize| -> Option<Vec<String>> {
+        let cols = key_cols.as_ref()?;
+        cols.iter()
+            .map(|c| {
+                let i = columns.iter().position(|x| x.name == c.name)?;
+                if long_cells.contains(&(r, i)) { None } else { rows.get(r)?.get(i)?.clone() }
+            })
+            .collect()
+    };
+    let (first_key, last_key) = if rows.is_empty() { (None, None) } else { (key_of(0), key_of(rows.len() - 1)) };
+    let (has_more, has_prev) = match &spec.cursor {
+        None => (extra, spec.offset > 0),
+        Some(Cursor::After(_)) => (extra, true),
+        Some(Cursor::Before(_)) => (true, extra),
+        Some(Cursor::End) => (false, extra),
+    };
+    Ok(Page { columns, rows, long_cells, has_more, has_prev, keyset: key_cols.is_some(), first_key, last_key, elapsed_ms: started.elapsed().as_millis() as u64, sql })
 }
 
 /// Exact count. `token` lets a long one be cancelled.

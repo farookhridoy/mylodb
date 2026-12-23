@@ -19,6 +19,15 @@ export const CHARTS: ChartDef[] = [
   { id: "slow", title: "Slow queries per second", unit: "", series: [s("Slow", "Slow_queries", "rate", 3)] },
 ];
 
+/** The same idea with PostgreSQL's counters (`pg_stat_database` of the connected database). */
+export const PG_CHARTS: ChartDef[] = [
+  { id: "qps", title: "Transactions per second", unit: "", series: [s("Committed", "xact_commit", "rate", 0), s("Rolled back", "xact_rollback", "rate", 3)] },
+  { id: "conns", title: "Connections", unit: "", series: [s("Connected", "connections", "gauge", 0), s("Active", "active_connections", "gauge", 1), s("Idle in transaction", "idle_in_transaction", "gauge", 2)] },
+  { id: "rows", title: "Rows per second", unit: "", series: [s("Read", "tup_read", "rate", 0), s("Inserted", "tup_inserted", "rate", 1), s("Updated", "tup_updated", "rate", 2), s("Deleted", "tup_deleted", "rate", 3)] },
+  { id: "blocks", title: "Blocks per second", unit: "", series: [s("From cache", "blks_hit", "rate", 1), s("From disk", "blks_read", "rate", 3)] },
+  { id: "temp", title: "Temporary file bytes per second", unit: "bytes", series: [s("Written", "temp_bytes", "rate", 2)] },
+];
+
 /** The per-second rate of a counter between two samples; null when it cannot be known (first sample, no time passed, or the counter went back after a restart). */
 export function rateBetween(prev: number | undefined, now: number | undefined, seconds: number): number | null {
   if (prev === undefined || now === undefined || !(seconds > 0.2) || now < prev) return null;
@@ -76,7 +85,8 @@ function Chart({ def, data, seconds }: { def: ChartDef; data: Record<string, (nu
 }
 
 /** Server charts: the status counters sampled every few seconds and drawn as lines. Pause, change the interval, or clear the history. */
-export default function StatusCharts({ id }: { id: number }) {
+export default function StatusCharts({ id, postgres }: { id: number; postgres?: boolean }) {
+  const CHARTS_SHOWN = postgres ? PG_CHARTS : CHARTS;
   const [every, setEvery] = useState(2000);
   const [paused, setPaused] = useState(false);
   const [data, setData] = useState<Record<string, (number | null)[]>>({});
@@ -96,7 +106,7 @@ export default function StatusCharts({ id }: { id: number }) {
     const seconds = (now - prev.t) / 1000;
     setData((d) => {
       const next: Record<string, (number | null)[]> = { ...d };
-      for (const c of CHARTS) for (const sr of c.series) {
+      for (const c of CHARTS_SHOWN) for (const sr of c.series) {
         if (cur[sr.key] === undefined) continue;
         const v = sr.kind === "gauge" ? cur[sr.key] : rateBetween(prev.s[sr.key], cur[sr.key], seconds);
         next[sr.key] = [...(d[sr.key] ?? []), v].slice(-POINTS);
@@ -116,7 +126,7 @@ export default function StatusCharts({ id }: { id: number }) {
       </div>
       {error && <div className="error">{error}</div>}
       {samples === 0 && !error && <div className="dim">Collecting the first samples…</div>}
-      <div className="chart-grid-layout">{CHARTS.map((c) => <Chart key={c.id} def={c} data={data} seconds={every / 1000} />)}</div>
+      <div className="chart-grid-layout">{CHARTS_SHOWN.map((c) => <Chart key={c.id} def={c} data={data} seconds={every / 1000} />)}</div>
     </div>
   );
 }

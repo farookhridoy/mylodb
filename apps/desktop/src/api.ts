@@ -572,3 +572,16 @@ export const pgTransferApi = {
   backup: (id: number, jobId: string, options: PgDumpOptions, dir: string, name: string) => invoke<PgDumpResult>("pg_backup_job", { id, jobId, options, dir, name }),
   restore: (id: number, jobId: string, path: string, options: { clean: boolean; single_transaction: boolean; no_owner: boolean }) => invoke<PgRestoreResult>("pg_restore_job", { id, jobId, path, options }),
 };
+
+export interface PgRole {
+  name: string; login: boolean; superuser: boolean; createdb: boolean; createrole: boolean; replication: boolean; inherit: boolean;
+  connection_limit: number; valid_until: string | null; member_of: string[]; system: boolean;
+}
+export interface PgGrant { kind: "table" | "schema" | "database"; schema: string; name: string; privileges: string[] }
+export const pgRoleApi = {
+  list: (id: number) => invoke<PgRole[]>("pg_roles", { id }),
+  grants: (id: number, role: string) => invoke<PgGrant[]>("pg_role_grants", { id, role }),
+  preview: (id: number, original: PgRole | null, desired: PgRole, password: string | null, before: PgGrant[], after: PgGrant[]) => invoke<string[]>("pg_role_preview", { id, original, desired, password, before, after }),
+  apply: (id: number, original: PgRole | null, desired: PgRole, password: string | null, before: PgGrant[], after: PgGrant[]) => invoke<void>("pg_role_apply", { id, original, desired, password, before, after }),
+  drop: (id: number, name: string) => invoke<void>("pg_role_drop", { id, name }),
+};

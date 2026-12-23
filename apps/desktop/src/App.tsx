@@ -36,6 +36,7 @@ import ServerTools from "./ServerTools";
 import { useTheme, themeById, THEMES, type ThemePref } from "./theme";
 import TransferTools, { type TransferPreset } from "./TransferTools";
 import UsersManager from "./UsersManager";
+import PgRoles from "./PgRoles";
 import Editor, { type EditorHandle } from "./Editor";
 import ObjectTree from "./ObjectTree";
 import { useBrowserMeta } from "./browserMeta";
@@ -576,7 +577,7 @@ export default function App() {
       case "backup": return need(() => gate("dump_restore", () => openTransfer({ tab: "backup" })));
       case "users": return need(() => gate("users", openUsers));
       case "server_tools": return need(() => gate("server_tools", openServer));
-      case "catalog": return need(() => gate("server_tools", openCatalog));
+      case "catalog": return need(() => (isPg ? setStatus("Engines, character sets and replication are MySQL and MariaDB pages") : gate("server_tools", openCatalog)));
       case "about_shortcuts": return setShortcutsOpen(true);
     }
   };
@@ -747,7 +748,6 @@ export default function App() {
 
   const [dbRefresh, setDbRefresh] = useState(0);
   const openDatabases = () => {
-    if (notYetForPg("The Databases page")) return;
     const existing = tabs.find((t) => t.kind === "databases");
     if (existing) return setActiveTab(existing.id);
     const t: QueryTab = { id: uid(), title: "Databases", sql: "", database: null, kind: "databases" };
@@ -756,7 +756,6 @@ export default function App() {
   };
 
   const openStructure = (db: string) => {
-    if (notYetForPg("The Structure page")) return;
     const existing = tabs.find((t) => t.kind === "structure" && t.table?.db === db);
     if (existing) return setActiveTab(existing.id);
     const t: QueryTab = { id: uid(), title: `${db}: Structure`, sql: "", database: db, kind: "structure", table: { db, name: null } };
@@ -857,7 +856,7 @@ export default function App() {
   const openUsers = () => {
     const existing = tabs.find((t) => t.kind === "users");
     if (existing) return setActiveTab(existing.id);
-    const t: QueryTab = { id: uid(), title: "Users", sql: "", database: null, kind: "users" };
+    const t: QueryTab = { id: uid(), title: isPg ? "Roles" : "Users", sql: "", database: null, kind: "users" };
     setTabs([...tabs, t]);
     setActiveTab(t.id);
   };
@@ -1148,7 +1147,7 @@ export default function App() {
 
   const formatSql = async () => {
     const ed = editor.current;
-    if (!ed || notYetForPg("Formatting")) return;
+    if (!ed) return;
     try {
       ed.replaceRunnable(await editorApi.format(ed.runnableText(), format));
       setFormatError(null);
@@ -1411,7 +1410,7 @@ export default function App() {
                   </label>
                 </div>
                 <div className="editor-wrap" style={{ height: consoleSize.size }}>
-                  <Editor ref={editor} tabId={editorTab.id} initialDoc={editorTab.sql} onChange={(sql) => patchTab(editorTab.id, { sql })} onRun={run} onFormat={formatSql} connectionId={activeId} database={editorTab.database} dark={theme.resolved === "dark"} theme={theme.palette} scheme={prefsOpen ? livePrefs.editorScheme : prefs.editorScheme} />
+                  <Editor ref={editor} postgres={isPg} tabId={editorTab.id} initialDoc={editorTab.sql} onChange={(sql) => patchTab(editorTab.id, { sql })} onRun={run} onFormat={formatSql} connectionId={activeId} database={editorTab.database} dark={theme.resolved === "dark"} theme={theme.palette} scheme={prefsOpen ? livePrefs.editorScheme : prefs.editorScheme} />
                 </div>
                 <Splitter axis="y" label="Resize the console" onDrag={consoleSize.adjust} onReset={consoleSize.reset} />
                 <ResultsPane
@@ -1438,19 +1437,19 @@ export default function App() {
             )}
             {tab.kind === "transfer" && <TransferTools key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} ensureColumns={ensureColumns} exportOnly={exportOnly} postgres={isPg} production={env === "production"} preset={tab.transfer ?? {}} onSchemaChanged={() => reloadIndex()} />}
             {tab.kind === "home" && (
-              <HomePage key={`${activeId}:${tab.id}`} connectionId={activeId} name={connections.find((c) => c.id === activeId)?.name ?? "Server"} readOnly={readOnly} environment={env}
+              <HomePage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} name={connections.find((c) => c.id === activeId)?.name ?? "Server"} readOnly={readOnly} environment={env}
                 actions={[
-                  { label: "Databases", icon: "database", run: openDatabases, hint: "List, create and drop databases" },
+                  { label: isPg ? "Schemas" : "Databases", icon: "database", run: openDatabases, hint: isPg ? "List, create and drop schemas" : "List, create and drop databases" },
                   { label: "New query", icon: "terminal", run: () => addTab("", selectedDb) },
                   { label: "Server tools", icon: "pulse", run: openServer, hint: "Processes, variables, status, maintenance, logs" },
-                  { label: "Engines, charsets, replication", icon: "info", run: openCatalog },
-                  { label: "Users and privileges", icon: "user", run: openUsers },
+                  ...(isPg ? [] : [{ label: "Engines, charsets, replication", icon: "info" as const, run: openCatalog }]),
+                  { label: isPg ? "Roles and privileges" : "Users and privileges", icon: "user", run: openUsers },
                   { label: "Export", icon: "export", run: () => openTransfer({ tab: "export" }) },
                   { label: "Import", icon: "import", run: () => openTransfer({ tab: "import" }) },
                 ]} />
             )}
             {tab.kind === "databases" && (
-              <DatabasesPage key={`${activeId}:${tab.id}`} connectionId={activeId} readOnly={readOnly} refreshKey={dbRefresh}
+              <DatabasesPage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} readOnly={readOnly} refreshKey={dbRefresh}
                 onOpenDatabase={(d) => { setSelectedDb(d); openStructure(d); }}
                 onCreate={(name, collation) => openPlan({ op: "create_database", name, collation }, { title: `Create database ${name}`, confirmLabel: "Create", after: () => setDbRefresh((n) => n + 1) })}
                 onDrop={(names, summary) => openPlan({ op: "drop_databases", names }, { title: `Drop ${names.length} database${names.length === 1 ? "" : "s"}`, confirmLabel: "Drop", summary,
@@ -1482,7 +1481,7 @@ export default function App() {
             )}
             {tab.kind === "catalog" && <CatalogPage key={`${activeId}:${tab.id}`} connectionId={activeId} />}
             {tab.kind === "structure" && tab.table && (
-              <StructurePage key={`${activeId}:${tab.id}`} connectionId={activeId} db={tab.table.db} readOnly={readOnly} refreshKey={dbRefresh}
+              <StructurePage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} db={tab.table.db} readOnly={readOnly} refreshKey={dbRefresh}
                 onBrowse={(t) => openTable(tab.table!.db, t)} onDesign={(t) => openDesigner(tab.table!.db, t)}
                 onSearch={(t) => openTable(tab.table!.db, t)}
                 onNewTable={(name, columns) => openNewTable(tab.table!.db, name, columns)}
@@ -1490,8 +1489,10 @@ export default function App() {
                 onDatabaseGone={(d) => setTabs((prev) => { const rest = prev.filter((t) => t.table?.db !== d || t.kind === "sql"); return rest.length ? rest : [newTab(1)]; })}
                 onPlan={(op, o) => openPlan(op, o)} />
             )}
-            {tab.kind === "server" && <ServerTools key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} />}
-            {tab.kind === "users" && <UsersManager key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} ensureColumns={ensureColumns} />}
+            {tab.kind === "server" && <ServerTools key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} postgres={isPg} />}
+            {tab.kind === "users" && (isPg
+              ? <PgRoles key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} readOnly={readOnly} databaseName={connections.find((c) => c.id === activeId)?.database ?? ""} />
+              : <UsersManager key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} ensureColumns={ensureColumns} />)}
           </>
         )}
       </main>

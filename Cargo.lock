@@ -3074,12 +3074,15 @@ name = "myq-postgres"
 version = "0.12.0"
 dependencies = [
  "base64 0.22.1",
+ "csv",
  "futures-util",
+ "myq-admin",
  "myq-core",
  "myq-data",
  "myq-driver",
  "myq-profile",
  "myq-schema",
+ "myq-transfer",
  "rustls",
  "rustls-pemfile",
  "serde",

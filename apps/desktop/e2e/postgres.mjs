@@ -8,8 +8,8 @@ const errors = [];
 page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
 const no = (reason) => ({ available: false, reason });
 const yes = { available: true, reason: null };
-const caps = { flavor: "postgres", schemas: yes, routines: yes, triggers: yes, events: no("PostgreSQL has no scheduled events"), users: no("managing roles for PostgreSQL is not available yet"),
-  replication: no("not yet"), explain_analyze: yes, read_only_session: yes, row_estimates: yes, server_tools: no("server tools for PostgreSQL is not available yet"),
+const caps = { flavor: "postgres", schemas: yes, routines: yes, triggers: yes, events: no("PostgreSQL has no scheduled events"), users: yes,
+  replication: no("not yet"), explain_analyze: yes, read_only_session: yes, row_estimates: yes, server_tools: yes,
   dump_restore: yes, data_export: yes, writes: yes };
 const extra = [{ id: 8, name: "Pg shop", color: "#4f8cff", engine: "postgres", host: "127.0.0.1", port: 5432, user: "postgres", database: "shop", ssl: "disabled" }];
 await page.addInitScript({ content: `localStorage.setItem('mylodb.tourDone','1'); window.__extraConns = ${JSON.stringify(extra)}; window.__caps = ${JSON.stringify(caps)};\n` + fs.readFileSync(new URL("./mock.js", import.meta.url), "utf8") });
@@ -38,9 +38,9 @@ ok("the dialog takes a PostgreSQL server or URL and tests it");
 
 await page.selectOption(".conn-bar select", "8");
 await page.waitForSelector(".tree .db");
-await page.waitForFunction(() => document.querySelector("button[title*='server tools for PostgreSQL']"));
-for (const label of ["Users", "Server", "Home"]) assert.equal(await page.locator(`header.topbar button:has-text('${label}')`).isDisabled(), true, label);
-ok("the pages PostgreSQL does not have yet are disabled and say why");
+await page.waitForFunction(() => document.querySelector("header.topbar button[title^='Server']") && !document.querySelector("header.topbar button[title^='Server']").disabled);
+for (const label of ["Users", "Server", "Home"]) assert.equal(await page.locator(`header.topbar button:has-text('${label}')`).isDisabled(), false, label);
+ok("the server pages are available for PostgreSQL");
 
 // opening a table reads it in the console, quoted the PostgreSQL way
 await page.click(".tree .db:has-text('shop')");
@@ -96,7 +96,7 @@ ok("Explain shows the PostgreSQL plan as a diagram");
 // backup and restore
 await page.click("header.topbar button:has-text('Transfer')");
 await page.waitForSelector(".transfer .dz-tabs");
-assert.deepEqual(await page.locator(".transfer .dz-tabs button").allInnerTexts(), ["Backup", "Restore", "Export query"]);
+assert.deepEqual(await page.locator(".transfer .dz-tabs button").allInnerTexts(), ["Backup", "Restore", "Import CSV", "Export query"]);
 await page.click(".transfer .dz-tabs button:has-text('Backup')");
 await page.fill(".transfer input[placeholder='Choose a folder…']", "/Users/me/Backups");
 await page.selectOption(".transfer label:has-text('Format') select", "custom");
@@ -113,6 +113,61 @@ await page.click(".dialog button.primary:text-is('Restore'), .dialog button.dang
 await page.waitForSelector(".transfer .banner.ok >> text=Restore complete");
 assert.deepEqual((await calls("pg_restore_job")).at(-1).options, { clean: false, single_transaction: true, no_owner: false });
 ok("backup writes with the chosen options, and restore asks before it runs");
+
+// import CSV into a schema's table
+await page.click(".transfer .dz-tabs button:has-text('Import CSV')");
+assert.equal(await page.locator(".transfer label:has-text('Schema')").count(), 1, "schemas, not databases");
+assert.equal(await page.locator(".transfer option[value='replace']").count(), 0, "PostgreSQL has no REPLACE");
+await page.evaluate(() => { window.__nextOpen = "/Users/me/orders.csv"; });
+await page.click(".transfer button:text-is('Browse…')");
+await page.waitForSelector(".transfer .map-table");
+await page.selectOption(".transfer label:has-text('Table') select", "orders");
+await page.click(".transfer button.primary:has-text('Import')");
+await page.waitForSelector(".transfer .result-card");
+const imp = await page.evaluate(() => window.__import);
+assert.deepEqual([imp.plan.database, imp.plan.table, imp.plan.mode], ["shop", "orders", "insert"]);
+ok("CSV import runs against a schema's table");
+
+// server tools
+await page.click("header.topbar button:has-text('Server')");
+await page.waitForSelector(".server-tools .dz-tabs");
+assert.deepEqual(await page.locator(".server-tools .dz-tabs button").allInnerTexts(), ["Overview", "Charts", "Processes", "Settings", "Status", "Maintenance", "Top statements"]);
+assert.match(await page.locator(".overview .cards").first().innerText(), /PostgreSQL/);
+await page.click(".server-tools .dz-tabs button:has-text('Maintenance')");
+assert.deepEqual(await page.locator(".maint select option").allInnerTexts().then((t) => t.filter((x) => /ANALYZE|VACUUM|CHECK|REPAIR/.test(x))), ["ANALYZE", "VACUUM (ANALYZE)"]);
+ok("server tools show PostgreSQL's pages and maintenance");
+
+// roles
+await page.click("header.topbar button:has-text('Users')");
+await page.waitForSelector(".pg-roles");
+assert.deepEqual(await page.locator(".pg-roles [aria-label='Roles'] b").allInnerTexts(), ["app_rw", "staff", "pg_read_all_data"]);
+await page.click(".pg-roles [aria-label='Roles'] >> text=app_rw");
+await page.waitForSelector(".pg-roles [aria-label='Privileges']");
+assert.match(await page.locator(".pg-roles [aria-label='Privileges']").innerText(), /Table public\.orders/);
+await page.check(".pg-roles label:has-text('Create databases') input");
+await page.click(".pg-roles button:text-is('Review changes…')");
+await page.waitForSelector(".pg-roles [aria-label='SQL to run']");
+assert.equal((await page.evaluate(() => window.__pgRolePreview)).desired.createdb, true);
+await page.click(".pg-roles button:text-is('Apply changes')");
+await page.waitForSelector(".pg-roles .banner.ok:has-text('changed')");
+assert.equal((await page.evaluate(() => window.__pgRoleApplied)).desired.createdb, true);
+await page.click("button[aria-label='New role']");
+await page.fill(".pg-roles input[aria-label='Role name']", "reporting");
+await page.fill(".pg-roles input[aria-label='Role password']", "s3cret");
+await page.click(".pg-roles button:text-is('Review changes…')");
+await page.waitForSelector(".pg-roles [aria-label='SQL to run']");
+assert.doesNotMatch(await page.locator(".pg-roles [aria-label='SQL to run']").innerText(), /s3cret/, "the preview hides the password");
+ok("roles are listed, changed and created through a previewed SQL");
+
+// schemas page and structure page
+await page.click("header.topbar button:has-text('Databases')");
+await page.waitForSelector(".admin-page h2:text-is('Schemas')");
+assert.equal(await page.locator("select[aria-label='Collation'], [aria-label='Collation']").count(), 0, "no collation choice for a schema");
+await page.fill("input[aria-label='New schema name']", "audit");
+await page.click(".admin-page button:text-is('Create')");
+await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "build_plan" && c.args.op.op === "create_database"));
+assert.deepEqual((await calls("build_plan")).at(-1).op, { op: "create_database", name: "audit", collation: null });
+ok("the Schemas page creates a schema without a collation");
 
 assert.deepEqual(errors, []);
 await browser.close();

@@ -67,6 +67,16 @@ fn open(path: &Path, fmt: &CsvFormat) -> Result<Reader> {
         .from_reader(Box::new(decoded) as Box<dyn Read + Send>))
 }
 
+/// A cell as the file holds it, trimmed when the format says so.
+pub fn clean_cell(s: &str, fmt: &CsvFormat) -> String {
+    clean(s, fmt)
+}
+
+/// A reader over the file with the format's delimiter, quote and encoding. The header, if any, is an ordinary first record.
+pub fn open_csv(path: &Path, fmt: &CsvFormat) -> Result<csv::Reader<Box<dyn Read + Send>>> {
+    open(path, fmt)
+}
+
 fn clean(s: &str, fmt: &CsvFormat) -> String {
     if fmt.trim { s.trim().to_string() } else { s.to_string() }
 }

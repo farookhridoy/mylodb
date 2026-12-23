@@ -131,3 +131,5 @@ New crate `myq-postgres` (`tokio-postgres`, `rustls`). One connection is one dat
 Part two added the designer (`designer.rs`, its own statements; unique keys may be constraints or indexes, so both forms are dropped with `IF EXISTS`), views, routines and triggers (`objects.rs`), the plan (`explain.rs`), and backup and restore through the PostgreSQL programs found on the computer (`dump.rs`; the password travels in the environment).
 
 Next engine: SQL Server.
+
+Part three added CSV import (`import.rs`: the file is read with the MySQL import's reader, every value travels as text and is cast on the server, `SAVEPOINT`s isolate bad rows), server tools (`admin.rs`, in the shapes of the MySQL tools so the same pages show them), roles (`roles.rs`, pure statement builders and a diff of privileges), the Schemas and Structure statements (`plan.rs`) and keyset paging in `grid.rs`.

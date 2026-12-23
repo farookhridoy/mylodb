@@ -2,17 +2,26 @@
 
 ## Unreleased
 
-PostgreSQL, part two.
+PostgreSQL, parts two and three.
 
 **Added (PostgreSQL)**
 * **Functions, procedures and triggers** in the browser, with *Show / edit definition* and *Drop*; views too. New objects start from PostgreSQL templates.
 * **Table designer**: create and change tables with PostgreSQL's types, identity columns, generated columns, defaults, comments, primary and unique keys, indexes and foreign keys. Changes run in **one transaction**, so they apply completely or not at all. Indexes on expressions, partial indexes, deferrable constraints and checks are left unchanged, and the designer says so.
 * **Explain** and **Analyze** with the diagram. Analyze runs SELECT statements only, in a transaction that is rolled back.
 * **Backup and restore** (Transfer, and scheduled backups): a SQL script or a compressed archive of the whole database or chosen schemas. They use PostgreSQL's own `pg_dump`, `pg_restore` and `psql`, which you install yourself, at least as new as the server. A restore asks first (on production you type *production*) and by default is all or nothing.
+* **Import CSV and JSON** into a table of a schema or into a new table made from the file. A bad row stops the import and undoes it, or the good rows load and the bad ones are listed with their line numbers. Values are converted by PostgreSQL, so a value too long for its column is refused instead of being cut.
+* **Server tools**: overview, processes (cancel a statement or end a session), settings (`ALTER SYSTEM SET` and a reload), status and charts from the database's statistics, maintenance (ANALYZE, VACUUM) and top statements (needs `pg_stat_statements`).
+* **Roles** (Users): attributes, membership and privileges on the database, schemas and tables, previewed as SQL and run in one transaction.
+* **Schemas and Structure pages**: create, rename and drop schemas, and copy, empty, drop, rename, prefix, vacuum and analyze tables, each previewed first. The Home page works too.
+* **Faster paging**: a table with a primary key of integers, text, dates or UUIDs is paged by key position, so a page far into a very large table is as fast as the first.
+* **SQL editor**: PostgreSQL colouring and keywords, and **Format** works.
+
+**Changed**
+* Bulk operations on PostgreSQL (drop, empty, copy, rename) run in one transaction.
 
 **Known limits (PostgreSQL)**
 * The designer cannot move columns, or change the expression of an existing generated column (PostgreSQL cannot).
-* Not available: CSV import, users, server tools, the Structure and Databases pages, Profile, formatting, error underlining, data search, diagrams, query builder, compare and copy.
+* Not available: Profile, error underlining, data search, diagrams, query builder, schema and data compare, copying a database, scheduled imports, and the error and slow logs.
 
 ## 0.12.0 (2026-11-28)
 

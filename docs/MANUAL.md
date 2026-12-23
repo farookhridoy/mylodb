@@ -63,7 +63,12 @@ Choose **Database type → PostgreSQL**, or paste a `postgresql://` URL. A conne
 * **Table designer** (New table…, Design table…): changes run in one transaction. Columns cannot be moved. What it cannot show (expression and partial indexes, deferrable constraints, checks) is left unchanged.
 * **Explain** and **Analyze** draw the plan; Analyze runs SELECT only.
 * **Backup and restore** (Transfer, and scheduled backups) use `pg_dump`, `pg_restore` and `psql` from your computer, at least as new as the server: install Postgres.app, `brew install libpq`, or the postgresql.org installer. Only restore files you trust.
-* Not there yet: CSV import, users, server tools, Structure and Databases pages, Profile, formatting, error underlining, data search, diagrams, query builder, compare and copy.
+* **Import CSV or JSON** (Transfer → Import CSV) into a table of a schema, or into a new table made from the file. A bad row stops the import and undoes it, or with the box unticked the good rows load and the bad ones are listed with their line numbers. *Update the existing row* needs the table's primary key among the mapped columns; PostgreSQL has no REPLACE. Values travel as text and PostgreSQL converts them, so a value too long for its column is refused and never cut.
+* **Server tools** (Server): overview with live figures, **Processes** (cancel a statement or end a session), **Settings** (from `pg_settings`; changing one runs `ALTER SYSTEM SET` and a reload and needs superuser rights), **Status** and **Charts** from the database's statistics, **Maintenance** (ANALYZE, VACUUM) and **Top statements** when the `pg_stat_statements` extension is installed.
+* **Roles** (Users): attributes, membership and the privileges a role holds on the database, schemas and tables, with the SQL shown before it runs, all in one transaction. A new password is not shown in the preview.
+* **Schemas** and **Structure** pages: create, rename and drop schemas (dropping uses `CASCADE`, as the preview shows), and per table: copy, empty (`TRUNCATE … RESTART IDENTITY`), drop, rename, prefix, vacuum and analyze.
+* The grid pages by **key position** when the table has a primary key of integers, text, dates or UUIDs and no sort is chosen, so a page far into a very large table is as fast as the first. The editor colours and formats SQL the PostgreSQL way.
+* Not there yet: Profile, error underlining, data search, diagrams, query builder, schema and data compare, copying a database, scheduled imports, and the error and slow logs (use the server's own log files).
 
 ### SQLite files
 

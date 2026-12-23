@@ -62,7 +62,12 @@ const SECTIONS: Section[] = [
         <li><b>Table designer</b> (<i>New table…</i>, <i>Design table…</i>): changes run in one transaction. Columns cannot be moved. What it cannot show (expression and partial indexes, deferrable constraints, checks) is left unchanged.</li>
         <li><b>Explain</b> and <b>Analyze</b> draw the plan; Analyze runs SELECT only.</li>
         <li><b>Backup and restore</b> (<b>Transfer</b>, and scheduled backups) use <code>pg_dump</code>, <code>pg_restore</code> and <code>psql</code> from your computer, at least as new as the server: install Postgres.app, <code>brew install libpq</code>, or the postgresql.org installer. Only restore files you trust.</li>
-        <li>Not there yet: CSV import, users, server tools, the Structure and Databases pages, Profile, formatting, error underlining, data search, diagrams, the query builder, compare and copy.</li>
+        <li><b>Import CSV or JSON</b> (<i>Transfer → Import CSV</i>) into a table of a schema, or into a new table made from the file. A bad row stops the import and undoes it; with the box unticked the good rows load and the bad ones are listed with their line numbers. <i>Update the existing row</i> needs the primary key among the mapped columns; PostgreSQL has no REPLACE. A value too long for its column is refused and never cut.</li>
+        <li><b>Server tools</b>: overview with live figures, <b>Processes</b> (cancel a statement or end a session), <b>Settings</b> (from <code>pg_settings</code>; changing one runs <code>ALTER SYSTEM SET</code> and a reload, and needs superuser rights), <b>Status</b> and <b>Charts</b>, <b>Maintenance</b> (ANALYZE, VACUUM) and <b>Top statements</b> when the <code>pg_stat_statements</code> extension is installed.</li>
+        <li><b>Roles</b> (<i>Users</i>): attributes, membership and the privileges a role holds on the database, schemas and tables, with the SQL shown first and run in one transaction. A new password is not shown in the preview.</li>
+        <li>The <b>Schemas</b> and <b>Structure</b> pages create, rename and drop schemas (dropping uses <code>CASCADE</code>, as the preview shows) and copy, empty, drop, rename, prefix, vacuum and analyze tables.</li>
+        <li>The grid pages by <b>key position</b> when the table has a primary key of integers, text, dates or UUIDs and no sort is chosen, so a page far into a very large table is as fast as the first. The editor colours and formats SQL the PostgreSQL way.</li>
+        <li>Not there yet: Profile, error underlining, data search, diagrams, the query builder, schema and data compare, copying a database, scheduled imports, and the error and slow logs (use the server's own log files).</li>
       </ul>
     </>
   ) },

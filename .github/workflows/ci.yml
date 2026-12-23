@@ -116,7 +116,7 @@ jobs:
         run: |
           npx vite --port 1420 --strictPort &
           for i in $(seq 1 60); do curl -sf http://localhost:1420 >/dev/null && break; sleep 1; done
-          npm run e2e
+          node scripts/run-e2e.mjs # every suite of `npm run e2e`, four at a time
 
   # The desktop shell also compiles on Windows (the installer is built at release time).
   desktop-windows:

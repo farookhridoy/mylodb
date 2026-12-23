@@ -54,11 +54,20 @@ const SECTIONS: Section[] = [
     <>
       <p>Choose <b>Database type → PostgreSQL</b> in the connection dialog, or paste a <code>postgresql://</code> URL. A connection is to <b>one database</b> (<code>postgres</code> if you leave it empty), and the browser lists its <b>schemas</b>. SSH tunnels work as for MySQL; SSL <i>Required</i> checks the certificate and the host name.</p>
       <ul>
-        <li>Browse tables, views and columns, and run SQL: several statements, with <code>$$</code> function bodies. <b>Cancel</b> and the query time limit stop a statement on the server.</li>
+        <li>Browse tables, views, functions, procedures, triggers and columns, and run SQL: several statements, with <code>$$</code> function bodies. <b>Cancel</b> and the query time limit stop a statement on the server.</li>
         <li>The data grid pages, filters, sorts and counts, and edits rows: staged, previewed, applied in one transaction. A table needs a primary key or a non-null unique key; views are read-only.</li>
         <li><b>Transfer → Export</b> and scheduled exports write every format; SQL INSERT files are PostgreSQL SQL.</li>
         <li>A <b>read-only</b> connection runs each statement in a read-only transaction that is rolled back.</li>
-        <li>Not there yet: backup, restore and import, the table designer, users, server tools, the Structure and Databases pages, Explain and Profile views, formatting, error underlining, data search, diagrams, the query builder, compare and copy. Functions and triggers are not listed.</li>
+        <li><b>Definitions</b>: right-click a view, function, procedure or trigger to edit its script or drop it (nothing that depends on it is dropped with it).</li>
+        <li><b>Table designer</b> (<i>New table…</i>, <i>Design table…</i>): changes run in one transaction. Columns cannot be moved. What it cannot show (expression and partial indexes, deferrable constraints, checks) is left unchanged.</li>
+        <li><b>Explain</b> and <b>Analyze</b> draw the plan; Analyze runs SELECT only.</li>
+        <li><b>Backup and restore</b> (<b>Transfer</b>, and scheduled backups) use <code>pg_dump</code>, <code>pg_restore</code> and <code>psql</code> from your computer, at least as new as the server: install Postgres.app, <code>brew install libpq</code>, or the postgresql.org installer. Only restore files you trust.</li>
+        <li><b>Import CSV or JSON</b> (<i>Transfer → Import CSV</i>) into a table of a schema, or into a new table made from the file. A bad row stops the import and undoes it; with the box unticked the good rows load and the bad ones are listed with their line numbers. <i>Update the existing row</i> needs the primary key among the mapped columns; PostgreSQL has no REPLACE. A value too long for its column is refused and never cut.</li>
+        <li><b>Server tools</b>: overview with live figures, <b>Processes</b> (cancel a statement or end a session), <b>Settings</b> (from <code>pg_settings</code>; changing one runs <code>ALTER SYSTEM SET</code> and a reload, and needs superuser rights), <b>Status</b> and <b>Charts</b>, <b>Maintenance</b> (ANALYZE, VACUUM) and <b>Top statements</b> when the <code>pg_stat_statements</code> extension is installed.</li>
+        <li><b>Roles</b> (<i>Users</i>): attributes, membership and the privileges a role holds on the database, schemas and tables, with the SQL shown first and run in one transaction. A new password is not shown in the preview.</li>
+        <li>The <b>Schemas</b> and <b>Structure</b> pages create, rename and drop schemas (dropping uses <code>CASCADE</code>, as the preview shows) and copy, empty, drop, rename, prefix, vacuum and analyze tables.</li>
+        <li>The grid pages by <b>key position</b> when the table has a primary key of integers, text, dates or UUIDs and no sort is chosen, so a page far into a very large table is as fast as the first. The editor colours and formats SQL the PostgreSQL way.</li>
+        <li>Not there yet: Profile, error underlining, data search, diagrams, the query builder, schema and data compare, copying a database, scheduled imports, and the error and slow logs (use the server's own log files).</li>
       </ul>
     </>
   ) },

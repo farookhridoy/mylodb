@@ -6,7 +6,7 @@ import { acceptCompletion, autocompletion, hasNextSnippetField, hasPrevSnippetFi
 import { indentLess, indentMore } from "@codemirror/commands";
 import { linter, lintGutter, type Diagnostic } from "@codemirror/lint";
 import { editorApi, type SuggestionKind } from "./api";
-import { MySQL, sql } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL, sql } from "@codemirror/lang-sql";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { schemeExtension } from "./editorSchemes";
 import type { EditorScheme } from "./prefs";
@@ -41,6 +41,8 @@ const Editor = forwardRef<EditorHandle, {
   /** Connection and database used to resolve names for autocomplete. */
   connectionId: number;
   database: string | null;
+  /** PostgreSQL keywords, types and quoting instead of MySQL's. */
+  postgres?: boolean;
   /** Dark editor colours (the light theme uses the app's own colours). */
   dark: boolean;
   /** Syntax colour scheme chosen in Preferences. */
@@ -56,6 +58,9 @@ const Editor = forwardRef<EditorHandle, {
   cb.current = props;
   // the colour theme sits in a compartment so it can change without recreating the editor or losing undo history
   const themeSlot = useRef(new Compartment());
+  // the SQL dialect changes with the connection; a compartment swaps it without losing the document or the undo history
+  const dialectSlot = useRef(new Compartment());
+  const dialectFor = (pg: boolean | undefined) => sql({ dialect: pg ? PostgreSQL : MySQL, upperCaseKeywords: true });
   const themeFor = (dark: boolean) => [dark ? oneDark : [], Prec.high(schemeExtension(cb.current.scheme ?? "default", dark, cb.current.theme))];
 
   /** Ask the Rust engine for candidates. Ranked and capped there, so CodeMirror must not filter again. */
@@ -80,7 +85,7 @@ const Editor = forwardRef<EditorHandle, {
       doc,
       extensions: [
         basicSetup,
-        sql({ dialect: MySQL, upperCaseKeywords: true }),
+        dialectSlot.current.of(sql({ dialect: cb.current.postgres ? PostgreSQL : MySQL, upperCaseKeywords: true })),
         themeSlot.current.of(themeFor(cb.current.dark)),
         autocompletion({ override: [completionSource], icons: true }),
         // problems found without running the statement are underlined (unclosed brackets, unknown tables and columns)
@@ -117,10 +122,12 @@ const Editor = forwardRef<EditorHandle, {
     states.current.set(current.current, v.state);
     current.current = props.tabId;
     v.setState(states.current.get(props.tabId) ?? makeState(props.initialDoc));
-    v.dispatch({ effects: themeSlot.current.reconfigure(themeFor(props.dark)) });
+    v.dispatch({ effects: [themeSlot.current.reconfigure(themeFor(props.dark)), dialectSlot.current.reconfigure(dialectFor(props.postgres))] });
     v.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.tabId]);
+
+  useEffect(() => { view.current?.dispatch({ effects: dialectSlot.current.reconfigure(dialectFor(props.postgres)) }); }, [props.postgres]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     view.current?.dispatch({ effects: themeSlot.current.reconfigure(themeFor(props.dark)) });

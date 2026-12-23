@@ -1,10 +1,12 @@
 //! PostgreSQL through the engine contract, against a real server. Runs only when MYLODB_TEST_PG_PORT is set, so that a developer's
 //! own server is never touched by accident. Creates and drops only its own `mylodb_itest_*` schema.
 
-use myq_core::Backend;
+use myq_core::{Backend, Kind};
 use myq_data::{Assign, CellValue, Change, ColumnFilter, Dest, ExportFormat, ExportOptions, Op, PageSpec, Sort};
 use myq_driver::{ConnConfig, SslMode};
-use myq_postgres::{apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
+use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
+use myq_schema::ddl::{ColumnDef, ColumnDefault, ForeignKeyDef, Generated, IndexColumn, IndexDef, IndexKind, RefAction, TableDef};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -64,7 +66,7 @@ async fn browse_and_run() {
         let index = b.index(false).await.unwrap();
         assert!(index.iter().all(|n| !n.database.starts_with("pg_")), "system schemas are hidden");
         let mine: Vec<_> = index.iter().filter(|n| n.database == s).map(|n| (n.name.as_str(), format!("{:?}", n.kind))).collect();
-        assert_eq!(mine, [(s.as_str(), "Database".into()), ("Odd name", "Table".into()), ("item", "Table".into()), ("v_item", "View".into())]);
+        assert_eq!(mine, [(s.as_str(), "Database".into()), ("Odd name", "Table".into()), ("item", "Table".into()), ("v_item", "View".into()), ("two()", "Function".into())]);
         assert!(b.column_nodes(&s).await.unwrap().iter().any(|n| n.name == "A;b" && n.parent.as_deref() == Some("Odd name")));
 
         let tables = b.tables(&s).await.unwrap();
@@ -348,4 +350,561 @@ async fn exports_stream_to_every_kind_of_file() {
         let _ = std::fs::remove_dir_all(&dir);
     })
     .await;
+}
+
+fn col(name: &str, ty: &str) -> ColumnDef {
+    ColumnDef { name: name.into(), data_type: ty.into(), nullable: true, ..Default::default() }
+}
+
+fn index(name: &str, kind: IndexKind, columns: &[&str]) -> IndexDef {
+    IndexDef { name: name.into(), original_name: None, kind, columns: columns.iter().map(|c| IndexColumn { name: c.to_string(), length: None, desc: false }).collect() }
+}
+
+/// Apply a design and read the table back; the design read back must need no further change.
+async fn design(b: &PgBackend, s: &str, original: Option<&TableDef>, desired: &TableDef) -> TableDef {
+    let statements = ddl_statements(s, original, desired).expect("a valid design");
+    apply_ddl(b, &statements).await.unwrap_or_else(|e| panic!("{e}\n{}", statements.join(";\n")));
+    let (read, warnings) = read_table_def(b, s, &desired.name).await.unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(ddl_statements(s, Some(&read), &read).unwrap(), Vec::<String>::new(), "reading it back changes nothing");
+    read
+}
+
+#[tokio::test]
+async fn the_designer_creates_and_alters_tables() {
+    with_schema("design", |cfg, b, s| async move {
+        let parent = TableDef {
+            name: "Parent".into(),
+            columns: vec![ColumnDef { auto_increment: true, nullable: false, ..col("id", "integer") }, ColumnDef { nullable: false, ..col("code", "text") }],
+            indexes: vec![index("PRIMARY", IndexKind::Primary, &["id"]), index("parent_code", IndexKind::Unique, &["code"])],
+            ..Default::default()
+        };
+        design(&b, &s, None, &parent).await;
+        let mut item = TableDef {
+            name: "item".into(),
+            comment: "it's here".into(),
+            columns: vec![
+                ColumnDef { auto_increment: true, nullable: false, ..col("id", "bigint") },
+                ColumnDef { params: Some("20".into()), default: ColumnDefault::Literal("O'Neil".into()), comment: "who".into(), ..col("name", "character varying") },
+                ColumnDef { params: Some("10,2".into()), default: ColumnDefault::Expression("0".into()), nullable: false, ..col("price", "numeric") },
+                ColumnDef { generated: Some(Generated { expression: "price * 2".into(), stored: true }), ..col("twice", "numeric") },
+                ColumnDef { params: Some("3".into()), default: ColumnDefault::Expression("now()".into()), ..col("at", "timestamp with time zone") },
+                col("parent", "integer"),
+                col("tags", "text[]"),
+            ],
+            indexes: vec![index("PRIMARY", IndexKind::Primary, &["id"]), index("item_name", IndexKind::Index, &["name", "price"])],
+            foreign_keys: vec![ForeignKeyDef { name: "item_parent".into(), original_name: None, columns: vec!["parent".into()], ref_schema: None, ref_table: "Parent".into(), ref_columns: vec!["id".into()], on_delete: RefAction::Cascade, on_update: RefAction::NoAction }],
+            ..Default::default()
+        };
+        item.indexes[1].columns[1].desc = true;
+        let read = design(&b, &s, None, &item).await;
+        let got = |n: &str| read.columns.iter().find(|c| c.name == n).unwrap().clone();
+        assert!(got("id").auto_increment && !got("id").nullable);
+        assert_eq!((got("name").default.clone(), got("name").params.clone(), got("at").params.clone()), (ColumnDefault::Literal("O'Neil".into()), Some("20".into()), Some("3".into())));
+        assert!(got("twice").generated.is_some());
+        assert_eq!((read.comment.as_str(), read.foreign_keys[0].on_delete, read.indexes.len()), ("it's here", RefAction::Cascade, 2));
+        assert!(read.indexes[1].columns[1].desc);
+        b.run(Some(&s), "INSERT INTO \"Parent\" (code) VALUES ('a'); INSERT INTO item (parent, price) VALUES (1, 5), (1, 7)").await.unwrap();
+
+        // rename, exchange two names, retype with data, change defaults and nullability, add and drop things, rename the table
+        let mut new = read.clone();
+        new.name = "items".into();
+        new.comment = String::new();
+        let at = |d: &TableDef, n: &str| d.columns.iter().position(|c| c.name == n).unwrap();
+        let (i_name, i_price, i_tags, i_at) = (at(&new, "name"), at(&new, "price"), at(&new, "tags"), at(&new, "at"));
+        new.columns[i_name].name = "tags".into();
+        new.columns[i_tags].name = "name".into();
+        new.columns[i_price].name = "cost".into();
+        new.columns[i_price].params = Some("12,3".into());
+        new.columns[i_price].default = ColumnDefault::Literal("1".into());
+        new.columns[i_price].nullable = true;
+        new.columns[i_at].default = ColumnDefault::None;
+        new.columns[i_at].comment = "when".into();
+        let twice = at(&new, "twice");
+        new.columns.remove(twice);
+        new.columns.push(ColumnDef { default: ColumnDefault::Literal("n".into()), nullable: false, comment: "added".into(), ..col("note", "text") });
+        for i in &mut new.indexes {
+            for c in &mut i.columns {
+                c.name = match c.name.as_str() { "name" => "tags".into(), "price" => "cost".into(), other => other.into() };
+            }
+        }
+        new.indexes[1].name = "item_by_name".into();
+        new.indexes.push(index("item_note", IndexKind::Unique, &["id", "note"]));
+        new.foreign_keys[0].on_delete = RefAction::SetNull;
+        let statements = ddl_statements(&s, Some(&read), &new).unwrap();
+        assert!(statements.iter().any(|x| x.contains("RENAME COLUMN \"__renaming_0\"")), "{statements:#?}");
+        assert!(statements.iter().any(|x| x.starts_with("ALTER INDEX")), "only renamed, not rebuilt: {statements:#?}");
+        let after = design(&b, &s, Some(&read), &new).await;
+        let r = b.run(Some(&s), "SELECT id, tags, cost, note FROM items ORDER BY id").await.unwrap();
+        assert_eq!(r[0].sets[0].rows[0], vec![Some("1".to_string()), Some("O'Neil".into()), Some("5.000".into()), Some("n".into())], "the values moved with their columns");
+
+        // numbering switched off and on again continues after the highest number
+        let mut off = after.clone();
+        off.columns[0].auto_increment = false;
+        let off_read = design(&b, &s, Some(&after), &off).await;
+        let mut on = off_read.clone();
+        on.columns[0].auto_increment = true;
+        design(&b, &s, Some(&off_read), &on).await;
+        let r = b.run(Some(&s), "INSERT INTO items (parent) VALUES (1); SELECT max(id) FROM items").await.unwrap();
+        assert_eq!(r[1].sets[0].rows[0][0].as_deref(), Some("3"), "{r:?}");
+
+        // a failing step leaves the table as it was
+        let (before, _) = read_table_def(&b, &s, "items").await.unwrap();
+        let mut bad = before.clone();
+        bad.columns.push(col("extra", "text"));
+        bad.columns[at(&before, "tags")].data_type = "integer".into();
+        bad.columns[at(&before, "tags")].params = None;
+        let e = apply_ddl(&b, &ddl_statements(&s, Some(&before), &bad).unwrap()).await.unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
+        assert_eq!(read_table_def(&b, &s, "items").await.unwrap().0, before);
+        let ro = PgBackend::new(ConnConfig { read_only: true, ..cfg });
+        assert!(apply_ddl(&ro, &["DROP TABLE x".into()]).await.is_err());
+        assert!(ddl_statements(&s, None, &TableDef { name: "t".into(), columns: vec![ColumnDef { auto_increment: true, ..col("a", "text") }], ..Default::default() }).is_err());
+
+        // a serial column reads as self numbering; what cannot be shown is reported and kept
+        b.run(Some(&s), "CREATE TABLE old (id serial PRIMARY KEY, a text CHECK (a <> ''), b int); CREATE INDEX lower_a ON old (lower(a))").await.unwrap();
+        let (old, warnings) = read_table_def(&b, &s, "old").await.unwrap();
+        assert!(old.columns[0].auto_increment && warnings.len() == 1 && warnings[0].contains("lower_a"), "{warnings:?}");
+        let mut plain = old.clone();
+        plain.columns[0].auto_increment = false;
+        apply_ddl(&b, &ddl_statements(&s, Some(&old), &plain).unwrap()).await.unwrap();
+        assert!(!read_table_def(&b, &s, "old").await.unwrap().0.columns[0].auto_increment);
+        assert!(b.indexes(&s, "old").await.unwrap().iter().any(|i| i.name == "lower_a"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn functions_triggers_views_and_plans() {
+    with_schema("objects", |cfg, b, s| async move {
+        let setup = format!(
+            "SET search_path TO {s};
+             CREATE TABLE \"Log ON t\" (n int);
+             CREATE TABLE t (n int);
+             CREATE FUNCTION area(w numeric, h numeric) RETURNS numeric LANGUAGE sql AS 'SELECT w * h';
+             CREATE FUNCTION area(r numeric) RETURNS numeric LANGUAGE sql AS 'SELECT 3 * r * r';
+             CREATE PROCEDURE put(v int) LANGUAGE sql AS $$ INSERT INTO t VALUES (v) $$;
+             CREATE FUNCTION logit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+             CREATE TRIGGER \"Audit\" BEFORE INSERT ON \"Log ON t\" FOR EACH ROW EXECUTE FUNCTION logit();
+             CREATE VIEW v AS SELECT n FROM t;
+             CREATE MATERIALIZED VIEW mv AS SELECT n FROM t;
+             INSERT INTO t SELECT g FROM generate_series(1, 3000) g; ANALYZE t"
+        );
+        let r = b.run(None, &setup).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        let index = b.index(false).await.unwrap();
+        let of = |kind: Kind| index.iter().filter(|n| n.database == s && n.kind == kind).map(|n| n.name.clone()).collect::<Vec<_>>();
+        assert_eq!(of(Kind::Function), ["area(r numeric)", "area(w numeric, h numeric)", "logit()"]);
+        assert!(of(Kind::Procedure).len() == 1 && of(Kind::Procedure)[0].starts_with("put(") && of(Kind::Procedure)[0].contains("v integer"), "{:?}", of(Kind::Procedure));
+        assert_eq!(of(Kind::Trigger), ["Audit ON Log ON t"]);
+
+        // every script runs again as it is
+        for (kind, name) in [(Kind::Function, "area(r numeric)".to_string()), (Kind::Procedure, of(Kind::Procedure)[0].clone()), (Kind::Trigger, "Audit ON Log ON t".into()), (Kind::View, "v".into()), (Kind::View, "mv".into())] {
+            let script = object_script(&b, kind, &s, &name).await.unwrap();
+            // as the app runs it: with the object's schema first in the search path
+            let r = b.run(Some(&s), &script).await.unwrap();
+            assert!(r.iter().all(|r| r.error.is_none()), "{name}: {script}\n{r:?}");
+        }
+        assert!(object_script(&b, Kind::Function, &s, "nope()").await.is_err());
+        assert!(drop_object_sql(&b, Kind::Function, &s, "area(r numeric); DROP TABLE t").await.is_err(), "only a name the server knows is used");
+        for (kind, name) in [(Kind::Trigger, "Audit ON Log ON t".to_string()), (Kind::Function, "area(r numeric)".into()), (Kind::Procedure, of(Kind::Procedure)[0].clone()), (Kind::View, "v".into()), (Kind::View, "mv".into())] {
+            let sql = drop_object_sql(&b, kind, &s, &name).await.unwrap();
+            assert!(b.run(None, &sql).await.unwrap()[0].error.is_none(), "{sql}");
+        }
+        let left = b.index(false).await.unwrap();
+        assert_eq!(left.iter().filter(|n| n.database == s && matches!(n.kind, Kind::Function)).count(), 2);
+
+        let plan = explain(&b, Some(&s), "SELECT * FROM t WHERE n = 5", false).await.unwrap();
+        assert!(plan.json.as_ref().unwrap().contains("\"Seq Scan\"") && plan.plan.rows[0][1].as_deref() == Some("t"));
+        assert!(plan.hints.iter().any(|h| h.message.contains("Sequential scan")), "{:?}", plan.hints);
+        assert!(plan.plan.rows[0][4].is_none(), "no measurements without Analyze");
+        let measured = explain(&b, Some(&s), "SELECT count(*) FROM t", true).await.unwrap();
+        assert!(measured.plan.rows[0][4].is_some() && measured.plan.rows[0][6].is_some());
+        // explaining a change shows its plan and changes nothing; measuring one is refused
+        assert!(explain(&b, Some(&s), "DELETE FROM t", false).await.is_ok());
+        assert!(explain(&b, Some(&s), "DELETE FROM t", true).await.is_err());
+        assert!(explain(&b, Some(&s), "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", true).await.is_err());
+        assert!(explain(&b, Some(&s), "SELECT 1; DELETE FROM t", false).await.is_err());
+        assert!(explain(&PgBackend::new(ConnConfig { read_only: true, ..cfg }), Some(&s), "SELECT 1", true).await.is_ok());
+        let r = b.run(Some(&s), "SELECT count(*) FROM t").await.unwrap();
+        assert_eq!(r[0].sets[0].rows[0][0].as_deref(), Some("3000"));
+    })
+    .await;
+}
+
+/// Needs pg_dump, pg_restore and psql at least as new as the server (MYLODB_PG_BIN names their folder if they are elsewhere).
+#[tokio::test]
+async fn a_backup_restores_into_an_empty_database() {
+    with_schema("dump", |cfg, b, s| async move {
+        let setup = format!(
+            "CREATE TABLE {s}.\"Odd table\" (id serial PRIMARY KEY, note text, raw bytea);
+             INSERT INTO {s}.\"Odd table\" (note, raw) VALUES ('é \\ ''x''', '\\x00ff'), (NULL, NULL);
+             CREATE VIEW {s}.v AS SELECT id FROM {s}.\"Odd table\";
+             CREATE FUNCTION {s}.two() RETURNS int LANGUAGE sql AS 'SELECT 2'"
+        );
+        assert!(b.run(None, &setup).await.unwrap().iter().all(|r| r.error.is_none()));
+        let copy = format!("mylodb_itest_restore_{}", std::process::id());
+        let dir = std::env::temp_dir().join(format!("mylodb_pgdump_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cancel = AtomicBool::new(false);
+        for (format, file) in [(DumpFormat::Sql, "d.sql"), (DumpFormat::Custom, "d.dump")] {
+            let target = dir.join(file);
+            let mut lines = 0;
+            let made = dump(&b, &DumpOptions { schemas: vec![s.clone()], format, no_owner: true, ..Default::default() }, &target, &cancel, &mut |_| lines += 1).await;
+            let made = match made {
+                Err(e) if e.contains("not found on this computer") || e.contains("older than the server") => return eprintln!("SKIP: {e}"),
+                other => other.unwrap(),
+            };
+            assert!(made.bytes > 0 && lines > 0 && !target.with_extension("partial").exists());
+            assert_eq!(is_archive(&target).unwrap(), format == DumpFormat::Custom);
+            assert!(dump(&b, &DumpOptions::default(), &target, &cancel, &mut |_| {}).await.is_err(), "never over an existing file");
+
+            // a database of its own, dropped again below
+            assert!(b.run(None, &format!("CREATE DATABASE {copy}")).await.unwrap()[0].error.is_none());
+            let into = PgBackend::new(ConnConfig { database: Some(copy.clone()), ..cfg.clone() });
+            let restored = restore(&into, &target, &RestoreOptions { single_transaction: true, no_owner: true, ..Default::default() }, &cancel, &mut |_| {}).await;
+            let r = into.run(None, &format!("SELECT note, raw, {s}.two() FROM {s}.v JOIN {s}.\"Odd table\" USING (id) ORDER BY id")).await.unwrap();
+            // restoring on top fails and says why; as one transaction nothing is half done
+            let again = restore(&into, &target, &RestoreOptions { single_transaction: true, ..Default::default() }, &cancel, &mut |_| {}).await;
+            let ro = PgBackend::new(ConnConfig { database: Some(copy.clone()), read_only: true, ..cfg.clone() });
+            let refused = restore(&ro, &target, &RestoreOptions::default(), &cancel, &mut |_| {}).await;
+            drop((into, ro));
+            let dropped = b.run(None, &format!("DROP DATABASE {copy} WITH (FORCE)")).await.unwrap();
+            assert!(dropped[0].error.is_none(), "{dropped:?}");
+            restored.unwrap();
+            assert_eq!(r[0].sets[0].rows[0], vec![Some("é \\ 'x'".to_string()), Some("00FF".into()), Some("2".into())], "{r:?}");
+            let e = again.unwrap_err();
+            assert!(e.contains("already exists"), "{e}");
+            assert!(refused.unwrap_err().contains("read-only"));
+        }
+        let stopped = AtomicBool::new(true);
+        let target = dir.join("c.sql");
+        assert_eq!(dump(&b, &DumpOptions::default(), &target, &stopped, &mut |_| {}).await.unwrap_err(), "cancelled");
+        assert!(!target.exists() && !target.with_extension("partial").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_csv_file_loads_in_one_transaction() {
+    with_schema("import", |_cfg, b, s| async move {
+        let setup = format!(
+            "CREATE TABLE {s}.p (id int PRIMARY KEY, name text, born date, score numeric(6,2), note varchar(5), raw bytea, tags text[]);
+             INSERT INTO {s}.p (id, name) VALUES (1, 'old')"
+        );
+        assert!(b.run(None, &setup).await.unwrap().iter().all(|r| r.error.is_none()));
+        let dir = std::env::temp_dir().join(format!("mylodb_pgimport_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let fmt = myq_transfer::CsvFormat::default();
+        let plan = |mode: myq_transfer::ImportMode, stop: bool| myq_transfer::ImportPlan {
+            database: s.clone(),
+            table: "p".into(),
+            mapping: vec![Some("id".into()), Some("name".into()), Some("born".into()), Some("score".into()), Some("note".into()), Some("raw".into()), Some("tags".into())],
+            mode,
+            batch_rows: 2,
+            stop_on_error: stop,
+            truncate_first: false,
+            empty_as_null: true,
+            disable_fk_checks: false,
+            delete_first: false,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ignore = |_p: myq_transfer::Progress| {};
+        let good = file("good.csv", "id,name,born,score,note,raw,tags\n2,Ann,2020-01-02,3.50,ok,0xCAFE,\"{a,b}\"\n3,\"Bo, jr\",,,,,\n4,Cy,2021-05-06,1,x,,\n");
+        let r = myq_postgres::import_csv(&b, &good, &fmt, &plan(myq_transfer::ImportMode::Insert, true), &mut ignore, &cancel).await.unwrap();
+        assert_eq!((r.rows_read, r.affected_rows, r.aborted), (3, 3, false), "{:?}", r.errors);
+        let got = b.run(None, &format!("SELECT name, born::text, score::text, encode(raw,'hex'), tags::text FROM {s}.p WHERE id IN (2,3) ORDER BY id")).await.unwrap();
+        let rows = &got[0].sets[0].rows;
+        assert_eq!(rows[0][0].as_deref(), Some("Ann"));
+        assert_eq!(rows[0][3].as_deref(), Some("cafe"));
+        assert_eq!(rows[0][4].as_deref(), Some("{a,b}"));
+        assert_eq!(rows[1][0].as_deref(), Some("Bo, jr"));
+        assert_eq!(rows[1][1], None); // an empty date is NULL
+
+        // a bad row (value too long) stops the import and undoes the whole file
+        let bad = file("bad.csv", "id,name,born,score,note,raw,tags\n10,A,,,ok,,\n11,B,,,toolongvalue,,\n12,C,,,ok,,\n");
+        let r = myq_postgres::import_csv(&b, &bad, &fmt, &plan(myq_transfer::ImportMode::Insert, true), &mut ignore, &cancel).await.unwrap();
+        assert!(r.aborted && r.rolled_back, "{r:?}");
+        assert!(r.errors[0].message.contains("line 3"), "{:?}", r.errors);
+        let n = b.run(None, &format!("SELECT count(*) FROM {s}.p")).await.unwrap();
+        assert_eq!(n[0].sets[0].rows[0][0].as_deref(), Some("4"));
+
+        // continue on error: the good rows load, the bad one is listed
+        let r = myq_postgres::import_csv(&b, &bad, &fmt, &plan(myq_transfer::ImportMode::Insert, false), &mut ignore, &cancel).await.unwrap();
+        assert!(!r.aborted && r.affected_rows == 2 && r.errors.len() == 1 && r.errors[0].line == 3, "{r:?}");
+
+        // duplicates: skip, or update the existing row
+        let dup = file("dup.csv", "id,name,born,score,note,raw,tags\n1,new,,,,,\n20,fresh,,,,,\n");
+        let r = myq_postgres::import_csv(&b, &dup, &fmt, &plan(myq_transfer::ImportMode::Ignore, true), &mut ignore, &cancel).await.unwrap();
+        assert_eq!(r.affected_rows, 1);
+        let r = myq_postgres::import_csv(&b, &dup, &fmt, &plan(myq_transfer::ImportMode::Update, true), &mut ignore, &cancel).await.unwrap();
+        assert_eq!(r.affected_rows, 2);
+        let n = b.run(None, &format!("SELECT name FROM {s}.p WHERE id = 1")).await.unwrap();
+        assert_eq!(n[0].sets[0].rows[0][0].as_deref(), Some("new"));
+        let r = myq_postgres::import_csv(&b, &dup, &fmt, &plan(myq_transfer::ImportMode::Replace, true), &mut ignore, &cancel).await;
+        assert!(r.is_err());
+
+        // a new table from inferred columns
+        let cols = vec![
+            myq_transfer::InferredColumn { name: "a".into(), column_type: "int".into() },
+            myq_transfer::InferredColumn { name: "b".into(), column_type: "decimal(8,2)".into() },
+            myq_transfer::InferredColumn { name: "c".into(), column_type: "datetime".into() },
+        ];
+        myq_postgres::create_table_for_import(&b, &s, "fresh", &cols).await.unwrap();
+        let t = b.columns(&s, "fresh").await.unwrap();
+        assert_eq!(t.iter().map(|c| c.column_type.as_str()).collect::<Vec<_>>(), ["integer", "numeric(8,2)", "timestamp without time zone"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn server_tools_read_the_statistics_views() {
+    with_schema("admin", |cfg, b, s| async move {
+        let info = server_info(&b).await.unwrap();
+        assert!(!info.version.is_empty() && info.max_connections > 0 && info.port as u16 == cfg.port, "{}", info.version);
+        let home = server_home(&b).await.unwrap();
+        assert!(!home.account.is_empty() && home.schemas >= 1);
+
+        // a second session that sits idle in a transaction can be listed and ended
+        let (client, connection) = tokio_postgres::connect(
+            &format!("host={} port={} user={} dbname=postgres application_name=itest_victim {}", cfg.host, cfg.port, cfg.user, cfg.password.as_deref().map(|p| format!("password={p}")).unwrap_or_default()),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(connection);
+        client.batch_execute("BEGIN; SELECT 1").await.unwrap();
+        let pid: i32 = client.query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0);
+        let list = process_list(&b).await.unwrap();
+        assert!(list.self_id > 0);
+        assert!(list.processes.iter().any(|p| p.id == pid as u64 && p.command == "idle in transaction"), "{:?}", list.processes.iter().map(|p| (p.id, &p.command)).collect::<Vec<_>>());
+        assert!(kill(&b, list.self_id, myq_admin::KillKind::Connection).await.is_err());
+        kill(&b, pid as u64, myq_admin::KillKind::Connection).await.unwrap();
+        assert!(client.simple_query("SELECT 1").await.is_err());
+
+        let all = settings(&b).await.unwrap();
+        assert!(all.iter().any(|v| v.name == "work_mem" && v.value.ends_with("B")));
+        assert!(set_setting(&b, "no such; setting", "1").await.is_err());
+        assert!(set_setting(&b, "no_such_setting", "1").await.unwrap_err().0.contains("no setting"));
+        assert!(set_setting(&b, "server_version_num", "1").await.is_err());
+
+        let st = status(&b).await.unwrap();
+        let get = |k: &str| st.iter().find(|(n, _)| n == k).map(|(_, v)| v.parse::<i64>().unwrap()).unwrap();
+        assert!(get("connections") >= 1 && get("xact_total") == get("xact_commit") + get("xact_rollback") && get("database_size_bytes") > 0);
+
+        b.run(None, &format!("CREATE TABLE {s}.m (a int); INSERT INTO {s}.m VALUES (1)")).await.unwrap();
+        let rows = maintain(&b, &s, &["m".into()], myq_admin::Maintenance::Analyze).await.unwrap();
+        assert_eq!((rows[0].msg_type.as_str(), rows[0].msg_text.as_str()), ("status", "OK"));
+        let rows = maintain(&b, &s, &["m".into()], myq_admin::Maintenance::Optimize).await.unwrap();
+        assert_eq!(rows[0].msg_type, "status", "{rows:?}");
+        let rows = maintain(&b, &s, &["nope".into()], myq_admin::Maintenance::Analyze).await.unwrap();
+        assert_eq!(rows[0].msg_type, "error");
+        assert!(maintain(&b, &s, &["m".into()], myq_admin::Maintenance::Check { option: None }).await.is_err());
+
+        // pg_stat_statements is an extension most servers do not load: the answer says what to do
+        if let Err(e) = top_statements(&b, "total", 10, "").await {
+            assert!(e.0.contains("pg_stat_statements"), "{e:?}");
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn roles_are_created_granted_and_dropped() {
+    with_schema("roles", |_cfg, b, s| async move {
+        let name = format!("itest_role_{}", std::process::id());
+        let group = format!("{name}_group");
+        b.run(None, &format!("CREATE ROLE {group}; CREATE TABLE {s}.t (a int); CREATE TABLE {s}.u (a int)")).await.unwrap();
+        let ann = Role { name: name.clone(), login: true, inherit: true, connection_limit: 3, member_of: vec![group.clone()], ..Default::default() };
+        let mut st = role_statements(None, &ann, Some("pw'1"), false).unwrap();
+        let wanted = vec![
+            Grant { kind: "schema".into(), schema: s.clone(), name: String::new(), privileges: vec!["USAGE".into()] },
+            Grant { kind: "table".into(), schema: s.clone(), name: "t".into(), privileges: vec!["SELECT".into(), "INSERT".into()] },
+        ];
+        st.extend(grant_statements(&name, &[], &wanted).unwrap());
+        apply_role(&b, &st).await.unwrap();
+
+        let roles = list_roles(&b).await.unwrap();
+        let got = roles.iter().find(|r| r.name == name).unwrap();
+        assert!(got.login && !got.superuser && got.connection_limit == 3 && got.member_of == vec![group.clone()]);
+        let have = grants_of(&b, &name).await.unwrap();
+        assert_eq!(have.len(), 2, "{have:?}");
+        assert!(have.iter().any(|g| g.kind == "table" && g.name == "t" && g.privileges == ["INSERT", "SELECT"]));
+
+        // change: another attribute, leave the group, trade one table privilege for another
+        let mut changed = got.clone();
+        changed.createdb = true;
+        changed.member_of.clear();
+        let mut st = role_statements(Some(got), &changed, None, false).unwrap();
+        let mut want2 = wanted.clone();
+        want2[1].privileges = vec!["SELECT".into(), "UPDATE".into()];
+        st.extend(grant_statements(&name, &have, &want2).unwrap());
+        apply_role(&b, &st).await.unwrap();
+        let roles = list_roles(&b).await.unwrap();
+        let got = roles.iter().find(|r| r.name == name).unwrap();
+        assert!(got.createdb && got.member_of.is_empty());
+        let have = grants_of(&b, &name).await.unwrap();
+        assert!(have.iter().any(|g| g.name == "t" && g.privileges == ["SELECT", "UPDATE"]));
+
+        // one bad statement undoes the lot
+        let st = vec![format!("ALTER ROLE {} NOCREATEDB;", name), "GRANT SELECT ON TABLE nowhere.nothing TO nobody_here;".into()];
+        assert!(apply_role(&b, &st).await.is_err());
+        assert!(list_roles(&b).await.unwrap().iter().find(|r| r.name == name).unwrap().createdb);
+
+        // a role that owns or holds things cannot be dropped silently
+        let err = apply_role(&b, &[drop_role_sql(&name)]).await.unwrap_err();
+        assert!(err.0.contains("depend"), "{err:?}");
+        apply_role(&b, &[format!("REVOKE ALL ON ALL TABLES IN SCHEMA {s} FROM {name};"), format!("REVOKE ALL ON SCHEMA {s} FROM {name};"), drop_role_sql(&name), drop_role_sql(&group)]).await.unwrap();
+        assert!(!list_roles(&b).await.unwrap().iter().any(|r| r.name == name));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn keyset_paging_follows_the_primary_key() {
+    with_schema("keyset", |_cfg, b, s| async move {
+        let setup = format!(
+            "CREATE TABLE {s}.k (id int PRIMARY KEY, v text);
+             INSERT INTO {s}.k SELECT g, 'v' || g FROM generate_series(1, 25) g;
+             CREATE TABLE {s}.c (a int, b text, PRIMARY KEY (a, b));
+             INSERT INTO {s}.c SELECT g / 3, 'x' || (g % 3), FROM generate_series(0, 8) g"
+        )
+        .replace(", FROM", " FROM");
+        assert!(b.run(None, &setup).await.unwrap().iter().all(|r| r.error.is_none()));
+        let m = table_meta(&b, &s, "k").await.unwrap();
+        let spec = |cursor| PageSpec { limit: 10, cursor, ..Default::default() };
+        let ids = |p: &myq_data::Page| p.rows.iter().map(|r| r[0].clone().unwrap()).collect::<Vec<_>>().join(",");
+
+        let first = fetch_page(&b, &m, &spec(None)).await.unwrap();
+        assert!(first.keyset && first.has_more && !first.has_prev);
+        assert_eq!((first.first_key.clone(), first.last_key.clone()), (Some(vec!["1".into()]), Some(vec!["10".into()])));
+        let second = fetch_page(&b, &m, &spec(Some(myq_data::Cursor::After(first.last_key.unwrap())))).await.unwrap();
+        assert_eq!(ids(&second), "11,12,13,14,15,16,17,18,19,20");
+        assert!(second.has_more && second.has_prev);
+        let third = fetch_page(&b, &m, &spec(Some(myq_data::Cursor::After(second.last_key.clone().unwrap())))).await.unwrap();
+        assert_eq!(ids(&third), "21,22,23,24,25");
+        assert!(!third.has_more && third.has_prev);
+        let back = fetch_page(&b, &m, &spec(Some(myq_data::Cursor::Before(third.first_key.unwrap())))).await.unwrap();
+        assert_eq!(ids(&back), "11,12,13,14,15,16,17,18,19,20");
+        let end = fetch_page(&b, &m, &spec(Some(myq_data::Cursor::End))).await.unwrap();
+        assert_eq!(ids(&end), "16,17,18,19,20,21,22,23,24,25");
+        assert!(!end.has_more && end.has_prev);
+
+        // a filter and a cursor together; a user sort turns keyset paging off
+        let filtered = PageSpec { limit: 5, filters: vec![filter("id", Op::Gt, &["12"])], cursor: Some(myq_data::Cursor::After(vec!["15".into()])), ..Default::default() };
+        assert_eq!(ids(&fetch_page(&b, &m, &filtered).await.unwrap()), "16,17,18,19,20");
+        let sorted = PageSpec { limit: 5, sort: vec![Sort { column: "v".into(), desc: false }], ..Default::default() };
+        assert!(!fetch_page(&b, &m, &sorted).await.unwrap().keyset);
+        assert!(fetch_page(&b, &m, &PageSpec { cursor: Some(myq_data::Cursor::End), ..sorted }).await.is_err());
+
+        // a composite key compares as a row
+        let mc = table_meta(&b, &s, "c").await.unwrap();
+        let p = fetch_page(&b, &mc, &PageSpec { limit: 4, ..Default::default() }).await.unwrap();
+        assert!(p.keyset);
+        let next = fetch_page(&b, &mc, &PageSpec { limit: 4, cursor: Some(myq_data::Cursor::After(p.last_key.clone().unwrap())), ..Default::default() }).await.unwrap();
+        let seen = p.rows.iter().chain(next.rows.iter()).map(|r| format!("{}{}", r[0].clone().unwrap(), r[1].clone().unwrap())).collect::<Vec<_>>();
+        assert_eq!(seen, ["0x0", "0x1", "0x2", "1x0", "1x1", "1x2", "2x0", "2x1"]);
+    })
+    .await
+}
+
+/// Every kind of column a cast could quietly shorten.
+#[tokio::test]
+async fn an_import_never_shortens_a_value() {
+    with_schema("widths", |_cfg, b, s| async move {
+        b.run(None, &format!("CREATE TABLE {s}.w (c char(5), v varchar(5), b bit(3), vb bit varying(5), n numeric(6,2), ca char(3)[])")).await.unwrap();
+        let path = std::env::temp_dir().join(format!("mylodb_widths_{}.csv", std::process::id()));
+        std::fs::write(&path, "c,v,b,vb,n,ca\nabc,abcde,101,10101,1234.56,\"{abc,de}\"\n").unwrap();
+        let mut plan = myq_transfer::ImportPlan {
+            database: s.clone(), table: "w".into(), mapping: ["c", "v", "b", "vb", "n", "ca"].iter().map(|c| Some(c.to_string())).collect(), mode: myq_transfer::ImportMode::Insert,
+            batch_rows: 10, stop_on_error: true, truncate_first: false, empty_as_null: true, disable_fk_checks: false, delete_first: false,
+        };
+        let (fmt, stop) = (myq_transfer::CsvFormat::default(), AtomicBool::new(false));
+        let r = myq_postgres::import_csv(&b, &path, &fmt, &plan, &mut |_| {}, &stop).await.unwrap();
+        assert!(!r.aborted, "{r:?}");
+        let got = b.run(None, &format!("SELECT c::text, v, b::text, vb::text, n::text, ca[1]::text FROM {s}.w")).await.unwrap();
+        let row: Vec<_> = got[0].sets[0].rows[0].iter().map(|c| c.clone().unwrap()).collect();
+        assert_eq!(row, ["abc", "abcde", "101", "10101", "1234.56", "abc"]);
+        for (column, value) in [("c", "abcdef"), ("v", "abcdef"), ("b", "1011"), ("vb", "101011")] {
+            std::fs::write(&path, format!("{column}\n{value}\n")).unwrap();
+            plan.mapping = vec![Some(column.into())];
+            let r = myq_postgres::import_csv(&b, &path, &fmt, &plan, &mut |_| {}, &stop).await.unwrap();
+            assert!(r.aborted, "{column} took {value}");
+        }
+        let _ = std::fs::remove_file(&path);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn copies_keep_generated_and_identity_columns() {
+    with_schema("copies", |_cfg, b, s| async move {
+        b.run(None, &format!("CREATE TABLE {s}.a (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, x int, twice int GENERATED ALWAYS AS (x * 2) STORED); INSERT INTO {s}.a (x) VALUES (5), (6); CREATE TABLE {s}.e (id int GENERATED BY DEFAULT AS IDENTITY, x int)")).await.unwrap();
+        let copies = myq_postgres::copies_of(&b, &s, &[("a".into(), "a2".into()), ("e".into(), "e2".into())]).await.unwrap();
+        let sql = myq_postgres::plan::copy_tables(&s, &copies, true).unwrap().join("\n");
+        let r = b.run(None, &format!("{sql} INSERT INTO {s}.a2 (x) VALUES (7); INSERT INTO {s}.e2 (x) VALUES (1); SELECT string_agg(id || ':' || twice, ',' ORDER BY id) FROM {s}.a2; SELECT id FROM {s}.e2")).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        assert_eq!(r[r.len() - 2].sets[0].rows[0][0].as_deref(), Some("1:10,2:12,3:14"));
+        assert_eq!(r[r.len() - 1].sets[0].rows[0][0].as_deref(), Some("1"));
+    })
+    .await
+}
+
+/// Hosted servers give an account that manages roles but is no superuser.
+#[tokio::test]
+async fn an_administrator_who_is_no_superuser_can_manage_roles() {
+    with_schema("admins", |cfg, b, s| async move {
+        let (admin, made) = (format!("itest_admin_{}", std::process::id()), format!("itest_made_{}", std::process::id()));
+        b.run(None, &format!("DROP ROLE IF EXISTS {made}; DROP ROLE IF EXISTS {admin}; CREATE ROLE {admin} LOGIN CREATEROLE PASSWORD 'pw'")).await.unwrap();
+        let limited = PgBackend::new(ConnConfig { user: admin.clone(), password: Some("pw".into()), ..cfg });
+        let role = Role { name: made.clone(), login: true, inherit: true, connection_limit: -1, ..Default::default() };
+        let created = apply_role(&limited, &role_statements(None, &role, Some("x"), false).unwrap()).await;
+        let changed = Role { connection_limit: 4, ..role.clone() };
+        let altered = apply_role(&limited, &role_statements(Some(&role), &changed, None, false).unwrap()).await;
+        // GRANT ALL brings MAINTAIN from PostgreSQL 17 on; it must not stop the role from being edited
+        b.run(None, &format!("CREATE TABLE {s}.t (a int); GRANT ALL ON {s}.t TO {made}")).await.unwrap();
+        let have = grants_of(&b, &made).await.unwrap();
+        let revoked = apply_role(&b, &grant_statements(&made, &have, &[]).unwrap()).await;
+        let left = grants_of(&b, &made).await.unwrap();
+        b.run(None, &format!("DROP OWNED BY {made}; DROP ROLE {made}; DROP ROLE {admin}")).await.unwrap();
+        created.unwrap();
+        altered.unwrap();
+        revoked.unwrap();
+        assert!(left.is_empty(), "{left:?}");
+    })
+    .await
+}
+
+/// ALTER SYSTEM changes the whole server, so this runs only where MYLODB_TEST_PG_ALTER_SYSTEM says the server is disposable.
+#[tokio::test]
+async fn a_setting_can_be_changed_and_reset() {
+    if std::env::var("MYLODB_TEST_PG_ALTER_SYSTEM").is_err() {
+        return eprintln!("not run: set MYLODB_TEST_PG_ALTER_SYSTEM on a disposable server");
+    }
+    let Some(cfg) = cfg() else { return };
+    let b = PgBackend::new(cfg);
+    let set = set_setting(&b, "log_min_duration_statement", "7s").await;
+    let listed = set_setting(&b, "search_path", "\"$user\", public").await;
+    let restart = set_setting(&b, "max_connections", "101").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let now = settings(&PgBackend::new(self::cfg().unwrap())).await.unwrap();
+    for name in ["log_min_duration_statement", "search_path", "max_connections"] {
+        b.run(None, &format!("ALTER SYSTEM RESET {name}")).await.unwrap();
+    }
+    b.run(None, "SELECT pg_reload_conf()").await.unwrap();
+    assert!(set.unwrap().is_empty());
+    listed.unwrap();
+    assert!(restart.unwrap()[0].contains("restart"));
+    let value = |n: &str| now.iter().find(|v| v.name == n).unwrap().value.clone();
+    assert_eq!(value("log_min_duration_statement"), "7s");
+    assert_eq!(value("search_path"), "\"$user\", public");
+    assert!(value("shared_buffers").ends_with("MB"), "{}", value("shared_buffers"));
 }

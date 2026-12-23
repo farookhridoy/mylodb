@@ -12,6 +12,7 @@ type SortKey = "name" | "collation" | "tables" | "size";
  * reads the statistics of every table on the server.
  */
 export default function DatabasesPage(props: {
+  postgres?: boolean;
   connectionId: number;
   readOnly: boolean;
   /** Refresh counter: the page reloads when it changes (after a drop or create). */
@@ -62,16 +63,16 @@ export default function DatabasesPage(props: {
 
   return (
     <div className="admin-page">
-      <h2>Databases</h2>
+      <h2>{props.postgres ? "Schemas" : "Databases"}</h2>
       <section className="admin-card">
-        <h4>Create database</h4>
+        <h4>{props.postgres ? "Create schema" : "Create database"}</h4>
         <div className="admin-row">
-          <input placeholder="Database name" value={newName} onChange={(e) => setNewName(e.target.value)} disabled={props.readOnly} aria-label="New database name"
+          <input placeholder={props.postgres ? "Schema name" : "Database name"} value={newName} onChange={(e) => setNewName(e.target.value)} disabled={props.readOnly} aria-label={props.postgres ? "New schema name" : "New database name"}
                  onKeyDown={(e) => e.key === "Enter" && newName.trim() && props.onCreate(newName.trim(), newCollation || null)} />
-          <Select value={newCollation} onChange={(e) => setNewCollation(e.target.value)} disabled={props.readOnly} aria-label="Collation">
+          {!props.postgres && <Select value={newCollation} onChange={(e) => setNewCollation(e.target.value)} disabled={props.readOnly} aria-label="Collation">
             <option value="">(server default)</option>
             {collations.map((c) => <option key={c} value={c}>{c}</option>)}
-          </Select>
+          </Select>}
           <button className="primary" disabled={props.readOnly || !newName.trim()} onClick={() => props.onCreate(newName.trim(), newCollation || null)}>Create</button>
         </div>
       </section>
@@ -84,15 +85,15 @@ export default function DatabasesPage(props: {
           <Icon name="trash" /> Drop{picked.length ? ` (${picked.length})` : ""}
         </button>
         <span className="grow" />
-        <label className="check"><input type="checkbox" checked={showSystem} onChange={(e) => setShowSystem(e.target.checked)} /> Show system databases</label>
-        <input className="admin-search" placeholder="Search databases…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search databases" />
+        <label className="check"><input type="checkbox" checked={showSystem} onChange={(e) => setShowSystem(e.target.checked)} /> {props.postgres ? "Show system schemas" : "Show system databases"}</label>
+        <input className="admin-search" placeholder={props.postgres ? "Search schemas…" : "Search databases…"} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search databases" />
       </div>
 
       {error && <div className="banner bad">{error}</div>}
       {!rows && !error && <div className="empty">Loading…</div>}
       {rows && (
         <table className="info admin-table" aria-label="Databases">
-          <thead><tr><th style={{ width: 26 }} />{head("name", "Database")}{head("collation", "Collation")}{head("tables", "Tables", true)}{head("size", "Size", true)}</tr></thead>
+          <thead><tr><th style={{ width: 26 }} />{head("name", props.postgres ? "Schema" : "Database")}{head("collation", props.postgres ? "Database collation" : "Collation")}{head("tables", "Tables", true)}{head("size", "Size", true)}</tr></thead>
           <tbody>
             {shown.map((r) => (
               <tr key={r.name} className={checked.has(r.name) ? "picked" : ""}>

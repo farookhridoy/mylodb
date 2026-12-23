@@ -9,6 +9,7 @@ import {
 import { ConfirmDialog } from "./SidePanels";
 import { formatBytes } from "./browserMeta";
 import { newJobId, ProgressBar, useJob } from "./Jobs";
+import { PgBackup, PgRestore } from "./PgTransfer";
 
 export type TransferTab = "backup" | "restore" | "import" | "export";
 export interface TransferPreset { tab?: TransferTab; db?: string; table?: string }
@@ -16,18 +17,18 @@ export interface TransferPreset { tab?: TransferTab; db?: string; table?: string
 const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
 const fmtMs = (ms: number) => (ms >= 60000 ? `${(ms / 60000).toFixed(1)} min` : ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
 
-export default function TransferTools(props: { connectionId: number; nodes: Node[]; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown>; /** A SQLite file: only exporting is available. */ exportOnly?: boolean }) {
+export default function TransferTools(props: { connectionId: number; nodes: Node[]; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown>; /** A SQLite file: only exporting is available. */ exportOnly?: boolean; /** PostgreSQL: its own backup and restore, and no CSV import yet. */ postgres?: boolean; production?: boolean }) {
   const [tab, setTab] = useState<TransferTab>(props.exportOnly ? "export" : props.preset.tab ?? "backup");
   useEffect(() => { if (props.preset.tab && !props.exportOnly) setTab(props.preset.tab); }, [props.preset]); // eslint-disable-line react-hooks/exhaustive-deps
   const all: [TransferTab, string][] = [["backup", "Backup"], ["restore", "Restore / run script"], ["import", "Import CSV"], ["export", "Export query"]];
-  const names = props.exportOnly ? all.filter(([t]) => t === "export") : all;
+  const names = props.exportOnly ? all.filter(([t]) => t === "export") : props.postgres ? all.map(([t, l]): [TransferTab, string] => [t, t === "restore" ? "Restore" : l]) : all;
   return (
     <div className="transfer">
       <div className="dz-tabs">{names.map(([t, l]) => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{l}</button>)}</div>
       <div className="st-body">
-        {tab === "backup" && <Backup {...props} />}
-        {tab === "restore" && <Restore {...props} />}
-        {tab === "import" && <ImportCsv {...props} />}
+        {tab === "backup" && (props.postgres ? <PgBackup connectionId={props.connectionId} nodes={props.nodes} schema={props.preset.db} /> : <Backup {...props} />)}
+        {tab === "restore" && (props.postgres ? <PgRestore connectionId={props.connectionId} onSchemaChanged={props.onSchemaChanged} production={!!props.production} /> : <Restore {...props} />)}
+        {tab === "import" && <ImportCsv {...props} postgres={!!props.postgres} />}
         {tab === "export" && <ExportQuery {...props} />}
       </div>
     </div>
@@ -207,7 +208,7 @@ function Restore({ connectionId, nodes, onSchemaChanged }: { connectionId: numbe
 const ENCODINGS = ["utf-8", "windows-1252", "iso-8859-1", "iso-8859-15", "utf-16le", "utf-16be", "shift_jis", "gbk", "big5", "euc-kr", "windows-1251", "koi8-r"];
 const DELIMS: [string, string][] = [[",", "Comma ,"], [";", "Semicolon ;"], ["\t", "Tab"], ["|", "Pipe |"]];
 
-function ImportCsv({ connectionId, nodes, preset, onSchemaChanged, ensureColumns }: { connectionId: number; nodes: Node[]; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown> }) {
+function ImportCsv({ connectionId, nodes, preset, onSchemaChanged, ensureColumns, postgres }: { postgres?: boolean; connectionId: number; nodes: Node[]; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown> }) {
   const dbs = useMemo(() => nodes.filter((n) => n.kind === "database").map((n) => n.name), [nodes]);
   const [path, setPath] = useState("");
   const [source, setSource] = useState<{ name: string; rows: number } | null>(null); // set when a JSON file was turned into the CSV at `path`
@@ -322,7 +323,7 @@ function ImportCsv({ connectionId, nodes, preset, onSchemaChanged, ensureColumns
         </section>
         <section>
           <h4>Target</h4>
-          <label>Database<Select value={db} onChange={(e) => { setDb(e.target.value); setTable(""); }}>{dbs.map((d) => <option key={d}>{d}</option>)}</Select></label>
+          <label>{postgres ? "Schema" : "Database"}<Select value={db} onChange={(e) => { setDb(e.target.value); setTable(""); }}>{dbs.map((d) => <option key={d}>{d}</option>)}</Select></label>
           <label className="check"><input type="checkbox" checked={newTable} onChange={(e) => setNewTable(e.target.checked)} /> Create a new table from the file</label>
           {newTable
             ? <label>New table name<input value={newName} onChange={(e) => setNewName(e.target.value)} /></label>
@@ -332,14 +333,14 @@ function ImportCsv({ connectionId, nodes, preset, onSchemaChanged, ensureColumns
               <label>If a row with the same key exists
                 <Select value={mode} onChange={(e) => setMode(e.target.value as ImportMode)}>
                   <option value="insert">Report an error</option><option value="ignore">Skip the new row</option>
-                  <option value="update">Update the existing row</option><option value="replace">Replace the existing row</option>
+                  <option value="update">Update the existing row</option>{!postgres && <option value="replace">Replace the existing row</option>}
                 </Select></label>
               <label className="check"><input type="checkbox" checked={truncate} onChange={(e) => setTruncate(e.target.checked)} /> Empty the table first (cannot be undone)</label>
             </>
           )}
           <label className="check"><input type="checkbox" checked={stop} onChange={(e) => setStop(e.target.checked)} /> Stop at the first bad row and undo everything</label>
           <label className="check"><input type="checkbox" checked={emptyNull} onChange={(e) => setEmptyNull(e.target.checked)} /> Empty values are NULL in number and date columns</label>
-          <label className="check"><input type="checkbox" checked={csvFk} onChange={(e) => setCsvFk(e.target.checked)} /> Disable foreign key checks while importing</label>
+          <label className="check"><input type="checkbox" checked={csvFk} onChange={(e) => setCsvFk(e.target.checked)} /> {postgres ? "Skip foreign key checks while importing (superuser only)" : "Disable foreign key checks while importing"}</label>
           {csvFk && <div className="dim small">Rows that point at missing parents will be loaded. The setting is switched back on when the import ends.</div>}
           <button className="primary" disabled={!ready} onClick={() => (truncate && !newTable ? setConfirmTruncate(true) : start())}>Import {preview ? `(${mapped} column${mapped === 1 ? "" : "s"})` : ""}</button>
         </section>

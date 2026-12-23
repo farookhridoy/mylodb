@@ -603,6 +603,9 @@ async fn table_overview(state: tauri::State<'_, AppState>, id: i64, db: String, 
 /// The CREATE statement of a view, routine, trigger or event.
 #[tauri::command]
 async fn object_definition(state: tauri::State<'_, AppState>, id: i64, kind: Kind, db: String, name: String) -> Result<String, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::object_script(&pg, kind, &db, &name).await.map_err(err);
+    }
     myq_driver::object_definition(&session_pool(&state, id)?, kind, &db, &name)
         .await
         .map_err(err)?
@@ -1104,8 +1107,8 @@ async fn database_sizes(state: tauri::State<'_, AppState>, id: i64) -> Result<Ve
         let s = sessions.get(&id).ok_or("not connected")?;
         (s.pool.clone(), s.only_database.clone(), s.index.iter().filter(|n| n.kind == Kind::Table).count() as u64)
     };
-    if matches!(session_engine(&state, id)?, Engine::Postgres(_)) {
-        return Ok(vec![]); // sizes are per table there (Structure comes later)
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::schema_sizes(&pg).await.map_err(err);
     }
     let Some(pool) = pool else {
         // a SQLite file: one database, no size statistics
@@ -1137,6 +1140,10 @@ struct ServerHome {
 
 #[tauri::command]
 async fn server_home(state: tauri::State<'_, AppState>, id: i64) -> Result<ServerHome, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        let h = myq_postgres::server_home(&pg).await.map_err(err)?;
+        return Ok(ServerHome { info: h.info, account: h.account, protocol: Some(3), connections: Some(h.connections), connection_collation: h.collation, databases: h.schemas });
+    }
     let databases = {
         let sessions = state.sessions.lock().unwrap();
         sessions.get(&id).ok_or("not connected")?.db_positions.len()
@@ -1204,8 +1211,31 @@ enum PlanOp {
 
 /// The statements for `op`, or the reason it cannot be done.
 #[tauri::command]
-fn build_plan(state: tauri::State<AppState>, id: i64, op: PlanOp) -> Result<Vec<String>, String> {
+async fn build_plan(state: tauri::State<'_, AppState>, id: i64, op: PlanOp) -> Result<Vec<String>, String> {
     use myq_schema::plan as p;
+    if let Some(pg) = pg_of(&state, id) {
+        use myq_postgres::plan as pp;
+        return match op {
+            PlanOp::DropObject { db, kind, name } => Ok(vec![format!("{};", myq_postgres::drop_object_sql(&pg, kind, &db, &name).await.map_err(err)?)]),
+            PlanOp::CreateDatabase { name, .. } => pp::create_schema(&name),
+            PlanOp::DropDatabases { names } => pp::drop_schemas(&names),
+            PlanOp::RenameDatabase { old, new, .. } => pp::rename_schema(&old, &new),
+            PlanOp::DropTables { db, objects } => pp::drop_tables(&db, &objects),
+            PlanOp::EmptyTables { db, objects } => pp::empty_tables(&db, &objects),
+            PlanOp::CopyTables { db, copies, with_data } => pp::copy_tables(&db, &myq_postgres::copies_of(&pg, &db, &copies).await.map_err(err)?, with_data),
+            PlanOp::RenameTable { db, from, to } => pp::rename_table(&db, &from, &to),
+            PlanOp::AddPrefix { db, tables, prefix } => pp::add_prefix(&db, &tables, &prefix),
+            PlanOp::ReplacePrefix { db, tables, old, new } => pp::replace_prefix(&db, &tables, &old, &new),
+            PlanOp::CopyWithPrefix { db, tables, prefix, with_data } => {
+                if prefix.is_empty() {
+                    return Err("the prefix is empty".into());
+                }
+                let copies: Vec<(String, String)> = tables.iter().map(|t| (t.clone(), format!("{prefix}{t}"))).collect();
+                pp::copy_tables(&db, &myq_postgres::copies_of(&pg, &db, &copies).await.map_err(err)?, with_data)
+            }
+            _ => Err("This operation is not available for PostgreSQL; run it as SQL.".into()),
+        };
+    }
     // table names and the number of other objects of a database come from the session's index
     let tables_of = |db: &str| -> Result<(Vec<String>, usize), String> {
         let sessions = state.sessions.lock().unwrap();
@@ -1255,6 +1285,25 @@ async fn run_plan(state: tauri::State<'_, AppState>, id: i64, statements: Vec<St
         return Err("there is nothing to run".into());
     }
     let safety = state.sessions.lock().unwrap().get(&id).map(|s| s.safety).ok_or("not connected")?;
+    if let Some(pg) = pg_of(&state, id) {
+        let sql = statements.join("\n");
+        let started = std::time::Instant::now();
+        // one transaction: a statement that fails leaves nothing half done (PostgreSQL can undo DDL)
+        let wrapped = format!("BEGIN;\n{sql}\nCOMMIT;");
+        let mut results = pg.run_cancellable(None, &wrapped, Default::default(), safety.timeout_secs.map(Into::into)).await.map_err(err)?;
+        if results.len() >= 2 {
+            results.pop();
+            results.remove(0);
+        }
+        // after the first error PostgreSQL refuses every statement of the transaction; the later messages say nothing new
+        if let Some(first) = results.iter().position(|r| r.error.is_some()) {
+            results.truncate(first + 1);
+        }
+        let ok = results.iter().all(|r| r.error.is_none());
+        let _ = state.record(id, sql.trim(), started.elapsed().as_millis() as u64, ok);
+        let _ = reindex(&state, id).await;
+        return Ok(results);
+    }
     let pool = session_pool(&state, id)?;
     let mut conn = pool.get_conn().await.map_err(err)?;
     let sql = statements.join("\n");
@@ -1378,6 +1427,11 @@ fn csv_infer(path: String, format: myq_transfer::CsvFormat) -> Result<Vec<myq_tr
 #[tauri::command]
 async fn csv_create_table(state: tauri::State<'_, AppState>, id: i64, db: String, table: String, columns: Vec<myq_transfer::InferredColumn>) -> Result<Vec<Node>, String> {
     guard_writable(&state, id, "creating a table")?;
+    if let Some(pg) = pg_of(&state, id) {
+        let sql = myq_postgres::create_table_for_import(&pg, &db, &table, &columns).await.map_err(err)?;
+        let _ = state.record(id, &sql, 0, true);
+        return reindex(&state, id).await;
+    }
     use myq_schema::ddl::{create_table_sql, parse_column_type, ColumnDef, TableDef};
     let def = TableDef {
         name: table,
@@ -1408,6 +1462,13 @@ async fn import_csv_job(
     plan: myq_transfer::ImportPlan,
 ) -> Result<myq_transfer::ImportResult, String> {
     guard_writable(&state, id, "importing data")?;
+    if let Some(pg) = pg_of(&state, id) {
+        let guard = JobGuard::start(&state, &job_id);
+        let mut progress = job_progress(app, job_id);
+        let result = myq_postgres::import_csv(&pg, std::path::Path::new(&path), &format, &plan, &mut progress, &guard.flag).await;
+        let _ = state.record(id, &format!("IMPORT CSV {path} INTO {}.{}", plan.database, plan.table), 0, result.is_ok());
+        return result.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     let guard = JobGuard::start(&state, &job_id);
     let mut progress = job_progress(app, job_id);
@@ -1464,6 +1525,51 @@ async fn backup_job(
     let result = myq_transfer::backup(&mut c, &options, &target, &mut progress, &guard.flag).await;
     let _ = state.record(id, &format!("BACKUP {}", options.databases.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")), 0, result.is_ok());
     result.map_err(err)
+}
+
+/// Progress for a PostgreSQL program: one step per line it prints.
+fn pg_lines(app: tauri::AppHandle, job_id: String, phase: &'static str) -> impl FnMut(&str) + Send {
+    let mut progress = job_progress(app, job_id);
+    let mut done = 0u64;
+    move |line: &str| {
+        done += 1;
+        progress(myq_transfer::Progress { phase: phase.into(), done, total: None, message: line.chars().take(200).collect() });
+    }
+}
+
+/// A file name for a backup: the name typed by the user, made safe, with the time.
+fn pg_backup_path(dir: &str, name: &str, format: myq_postgres::DumpFormat) -> std::path::PathBuf {
+    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ') { c } else { '_' }).collect();
+    let safe = if safe.trim().is_empty() { "backup".to_string() } else { safe.trim().to_string() };
+    let extension = if format == myq_postgres::DumpFormat::Custom { "dump" } else { "sql" };
+    std::path::Path::new(dir).join(format!("{safe}-{}.{extension}", now_local().format("%Y%m%d-%H%M%S")))
+}
+
+/// Back up a PostgreSQL database with `pg_dump`.
+#[tauri::command]
+async fn pg_backup_job(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: i64, job_id: String, options: myq_postgres::DumpOptions, dir: String, name: String) -> Result<myq_postgres::DumpResult, String> {
+    let pg = pg_of(&state, id).ok_or("this backup is for PostgreSQL connections")?;
+    let target = pg_backup_path(&dir, &name, options.format);
+    let guard = JobGuard::start(&state, &job_id);
+    let mut line = pg_lines(app, job_id, "Backing up");
+    let result = myq_postgres::dump(&pg, &options, &target, &guard.flag, &mut line).await;
+    let _ = state.record(id, &format!("BACKUP {}", target.display()), 0, result.is_ok());
+    result
+}
+
+/// Restore a PostgreSQL archive or SQL script into the connected database.
+#[tauri::command]
+async fn pg_restore_job(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: i64, job_id: String, path: String, options: myq_postgres::RestoreOptions) -> Result<myq_postgres::RestoreResult, String> {
+    guard_writable(&state, id, "restoring a backup")?;
+    let pg = pg_of(&state, id).ok_or("this restore is for PostgreSQL connections")?;
+    let result = {
+        let guard = JobGuard::start(&state, &job_id);
+        let mut line = pg_lines(app, job_id, "Restoring");
+        myq_postgres::restore(&pg, std::path::Path::new(&path), &options, &guard.flag, &mut line).await
+    };
+    let _ = state.record(id, &format!("RESTORE {path}"), 0, result.is_ok());
+    let _ = reindex(&state, id).await;
+    result
 }
 
 // ---- data compare and sync, and copying a database ----
@@ -1893,8 +1999,20 @@ async fn run_schedule(app: tauri::AppHandle, id: String, forced: bool) -> Result
             return Ok(format!("{}: {}{:.1} MB in {:.1} s{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), rows.map(|r| format!("{r} rows, ")).unwrap_or_default(), size as f64 / 1_048_576.0, started.elapsed().as_secs_f64(), if removed > 0 { format!("; removed {removed} old file(s)") } else { String::new() }));
         }
         if let Some(pg) = pg_of(&state, job.connection_id) {
-            if job.kind != "export" {
-                return Err("Backups are not available for PostgreSQL yet; schedule an export instead.".into());
+            if job.kind == "backup" {
+                // the job's "databases" are the connected database's schemas; compressed means PostgreSQL's own archive
+                let options = myq_postgres::DumpOptions {
+                    schemas: job.databases.clone(),
+                    format: if job.compress { myq_postgres::DumpFormat::Custom } else { myq_postgres::DumpFormat::Sql },
+                    content: if job.data { myq_postgres::DumpContent::All } else { myq_postgres::DumpContent::Structure },
+                    ..Default::default()
+                };
+                let target = pg_backup_path(&job.dir, &job.name, options.format);
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let done = myq_postgres::dump(&pg, &options, &target, &cancel, &mut |_: &str| {}).await?;
+                let removed = myq_transfer::prune_files(std::path::Path::new(&job.dir), &job.name, job.keep as usize, &["sql", "dump"], false).unwrap_or_default().len();
+                let name = done.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                return Ok(format!("{name}: {} schema(s), {:.1} MB in {:.1} s{}", options.schemas.len(), done.bytes as f64 / 1_048_576.0, done.elapsed_ms as f64 / 1000.0, if removed > 0 { format!("; removed {removed} old backup(s)") } else { String::new() }));
             }
             let ext = schedule::export_extension(&job.format).ok_or("unknown file format")?;
             let stamp = now_local().format("%Y%m%d-%H%M%S");
@@ -1991,30 +2109,46 @@ fn start_scheduler(app: tauri::AppHandle) {
 
 #[tauri::command]
 async fn server_info(state: tauri::State<'_, AppState>, id: i64) -> Result<myq_admin::ServerInfo, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::server_info(&pg).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::server_info(&mut c).await.map_err(err)
 }
 
 #[tauri::command]
 async fn process_list(state: tauri::State<'_, AppState>, id: i64) -> Result<myq_admin::ProcessList, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::process_list(&pg).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::processlist(&mut c).await.map_err(err)
 }
 
 #[tauri::command]
 async fn kill_process(state: tauri::State<'_, AppState>, id: i64, process_id: u64, kind: myq_admin::KillKind) -> Result<(), String> {
+    if let Some(pg) = pg_of(&state, id) {
+        guard_writable(&state, id, "stopping a session")?;
+        return myq_postgres::kill(&pg, process_id, kind).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::kill(&mut c, process_id, kind).await.map_err(err)
 }
 
 #[tauri::command]
 async fn server_variables(state: tauri::State<'_, AppState>, id: i64, scope: myq_admin::VarScope) -> Result<Vec<myq_admin::Variable>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::settings(&pg).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::variables(&mut c, scope).await.map_err(err)
 }
 
 #[tauri::command]
 async fn server_status(state: tauri::State<'_, AppState>, id: i64, scope: myq_admin::VarScope) -> Result<Vec<(String, String)>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::status(&pg).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::status(&mut c, scope).await.map_err(err)
 }
@@ -2023,6 +2157,12 @@ async fn server_status(state: tauri::State<'_, AppState>, id: i64, scope: myq_ad
 /// setting would silently leak into unrelated queries. Returns the server's warnings.
 #[tauri::command]
 async fn set_global_variable(state: tauri::State<'_, AppState>, id: i64, name: String, value: String) -> Result<Vec<String>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        guard_writable(&state, id, "changing a server setting")?;
+        let result = myq_postgres::set_setting(&pg, &name, &value).await;
+        let _ = state.record(id, &format!("ALTER SYSTEM SET {name} = {value}"), 0, result.is_ok());
+        return result.map_err(err);
+    }
     guard_writable(&state, id, "changing a server setting")?;
     let mut c = conn_for(&state, id).await?;
     let result = myq_admin::set_variable(&mut c, myq_admin::VarScope::Global, &name, &value).await;
@@ -2032,6 +2172,12 @@ async fn set_global_variable(state: tauri::State<'_, AppState>, id: i64, name: S
 
 #[tauri::command]
 async fn maintain_tables(state: tauri::State<'_, AppState>, id: i64, db: String, tables: Vec<String>, operation: myq_admin::Maintenance) -> Result<Vec<myq_admin::MaintenanceRow>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        guard_writable(&state, id, "table maintenance")?;
+        let result = myq_postgres::maintain(&pg, &db, &tables, operation).await;
+        let _ = state.record(id, &format!("{operation:?} {db}: {}", tables.join(", ")), 0, result.is_ok());
+        return result.map_err(err);
+    }
     guard_writable(&state, id, "table maintenance")?;
     let mut c = conn_for(&state, id).await?;
     let result = myq_admin::maintain(&mut c, &db, &tables, operation).await;
@@ -2059,6 +2205,9 @@ async fn slow_log(state: tauri::State<'_, AppState>, id: i64, limit: u32, search
 
 #[tauri::command]
 async fn top_statements(state: tauri::State<'_, AppState>, id: i64, sort: String, limit: u32, search: String) -> Result<Vec<myq_admin::TopStatement>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::top_statements(&pg, &sort, limit, &search).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::top_statements(&mut c, &sort, limit, &search).await.map_err(err)
 }
@@ -2254,6 +2403,9 @@ fn statement_at(state: tauri::State<AppState>, id: Option<i64>, sql: String, cur
 
 #[tauri::command]
 async fn explain_query(state: tauri::State<'_, AppState>, id: i64, database: Option<String>, sql: String, analyze: bool) -> Result<myq_profile::ExplainResult, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::explain(&pg, database.as_deref(), &sql, analyze).await;
+    }
     let mut c = conn_for(&state, id).await?;
     myq_profile::explain(&mut c, database.as_deref(), &sql, analyze).await.map_err(err)
 }
@@ -2278,6 +2430,10 @@ async fn table_def(state: tauri::State<'_, AppState>, id: i64, db: String, table
         let def = tokio::task::spawn_blocking(move || myq_sqlite::read_table_def(&file, &table)).await.map_err(err)??;
         return Ok(TableDefResult { def, warnings: vec![] });
     }
+    if let Some(pg) = pg_of(&state, id) {
+        let (def, warnings) = myq_postgres::read_table_def(&pg, &db, &table).await?;
+        return Ok(TableDefResult { def, warnings });
+    }
     let mut c = conn_for(&state, id).await?;
     let (def, warnings) = myq_admin::read_table_def(&mut c, &db, &table).await.map_err(err)?;
     Ok(TableDefResult { def, warnings })
@@ -2299,8 +2455,14 @@ fn ddl_statements(db: &str, original: &Option<TableDef>, desired: &TableDef) -> 
 }
 
 #[tauri::command]
-fn ddl_preview(db: String, original: Option<TableDef>, desired: TableDef, sqlite: Option<bool>) -> DdlPreview {
-    let result = if sqlite == Some(true) { myq_sqlite::ddl_statements(original.as_ref(), &desired) } else { ddl_statements(&db, &original, &desired) };
+fn ddl_preview(db: String, original: Option<TableDef>, desired: TableDef, sqlite: Option<bool>, postgres: Option<bool>) -> DdlPreview {
+    let result = if postgres == Some(true) {
+        myq_postgres::ddl_statements(&db, original.as_ref(), &desired)
+    } else if sqlite == Some(true) {
+        myq_sqlite::ddl_statements(original.as_ref(), &desired)
+    } else {
+        ddl_statements(&db, &original, &desired)
+    };
     match result {
         Ok(statements) => DdlPreview { statements, errors: vec![] },
         Err(errors) => DdlPreview { statements: vec![], errors },
@@ -2345,6 +2507,17 @@ async fn refresh_index(state: tauri::State<'_, AppState>, id: i64) -> Result<Vec
 #[tauri::command]
 async fn ddl_apply(state: tauri::State<'_, AppState>, id: i64, db: String, original: Option<TableDef>, desired: TableDef) -> Result<Vec<String>, String> {
     guard_writable(&state, id, "changing a table definition")?;
+    if let Some(pg) = pg_of(&state, id) {
+        let statements = myq_postgres::ddl_statements(&db, original.as_ref(), &desired).map_err(|e| e.join("; "))?;
+        if statements.is_empty() {
+            return Ok(statements);
+        }
+        let result = myq_postgres::apply_ddl(&pg, &statements).await;
+        let _ = state.record(id, &statements.join(";\n"), 0, result.is_ok());
+        result?;
+        reindex(&state, id).await?;
+        return Ok(statements);
+    }
     if let Some((file, writable)) = sqlite_target(&state, id) {
         if !writable {
             return Err("This SQLite file is open read-only.".into());
@@ -2496,6 +2669,56 @@ async fn account_drop(state: tauri::State<'_, AppState>, id: i64, user: String, 
     guard_writable(&state, id, "dropping an account")?;
     let mut c = conn_for(&state, id).await?;
     myq_admin::run_sql(&mut c, &[myq_admin::drop_account_sql(&user, &host)]).await.map(|_| ()).map_err(|(_, m)| m)
+}
+
+// ---- PostgreSQL roles ----
+
+fn pg_required(state: &tauri::State<'_, AppState>, id: i64) -> Result<myq_postgres::PgBackend, String> {
+    pg_of(state, id).ok_or_else(|| "This connection is not a PostgreSQL server.".to_string())
+}
+
+#[tauri::command]
+async fn pg_roles(state: tauri::State<'_, AppState>, id: i64) -> Result<Vec<myq_postgres::Role>, String> {
+    myq_postgres::list_roles(&pg_required(&state, id)?).await.map_err(err)
+}
+
+#[tauri::command]
+async fn pg_role_grants(state: tauri::State<'_, AppState>, id: i64, role: String) -> Result<Vec<myq_postgres::Grant>, String> {
+    myq_postgres::grants_of(&pg_required(&state, id)?, &role).await.map_err(err)
+}
+
+fn pg_role_plan_sql(original: &Option<myq_postgres::Role>, desired: &myq_postgres::Role, password: &Option<String>, before: &[myq_postgres::Grant], after: &[myq_postgres::Grant], mask: bool) -> Result<Vec<String>, String> {
+    let mut sql = myq_postgres::role_statements(original.as_ref(), desired, password.as_deref(), mask).map_err(err)?;
+    sql.extend(myq_postgres::grant_statements(&desired.name, before, after).map_err(err)?);
+    Ok(sql)
+}
+
+/// The statements for creating or changing a role (the password is masked in the preview).
+#[tauri::command]
+async fn pg_role_preview(state: tauri::State<'_, AppState>, id: i64, original: Option<myq_postgres::Role>, desired: myq_postgres::Role, password: Option<String>, before: Vec<myq_postgres::Grant>, after: Vec<myq_postgres::Grant>) -> Result<Vec<String>, String> {
+    pg_required(&state, id)?;
+    pg_role_plan_sql(&original, &desired, &password, &before, &after, true)
+}
+
+#[tauri::command]
+async fn pg_role_apply(state: tauri::State<'_, AppState>, id: i64, original: Option<myq_postgres::Role>, desired: myq_postgres::Role, password: Option<String>, before: Vec<myq_postgres::Grant>, after: Vec<myq_postgres::Grant>) -> Result<(), String> {
+    guard_writable(&state, id, "changing a role")?;
+    let pg = pg_required(&state, id)?;
+    let shown = pg_role_plan_sql(&original, &desired, &password, &before, &after, true)?;
+    let sql = pg_role_plan_sql(&original, &desired, &password, &before, &after, false)?;
+    let result = myq_postgres::apply_role(&pg, &sql).await;
+    let _ = state.record(id, &shown.join(" "), 0, result.is_ok());
+    result.map_err(err)
+}
+
+#[tauri::command]
+async fn pg_role_drop(state: tauri::State<'_, AppState>, id: i64, name: String) -> Result<(), String> {
+    guard_writable(&state, id, "dropping a role")?;
+    let pg = pg_required(&state, id)?;
+    let sql = myq_postgres::drop_role_sql(&name);
+    let result = myq_postgres::apply_role(&pg, std::slice::from_ref(&sql)).await;
+    let _ = state.record(id, &sql, 0, result.is_ok());
+    result.map_err(err)
 }
 
 #[tauri::command]
@@ -2808,6 +3031,11 @@ pub fn run() {
             account_preview,
             account_apply,
             account_drop,
+            pg_roles,
+            pg_role_grants,
+            pg_role_preview,
+            pg_role_apply,
+            pg_role_drop,
             complete_sql,
             diagnose_sql,
             ai_chat,
@@ -2856,7 +3084,9 @@ pub fn run() {
             csv_create_table,
             import_csv_job,
             run_sql_source_job,
-            backup_job
+            backup_job,
+            pg_backup_job,
+            pg_restore_job
         ])
         .run(context())
         .expect("error while running MyLoDB");

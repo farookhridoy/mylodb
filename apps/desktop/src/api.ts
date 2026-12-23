@@ -223,8 +223,8 @@ export type DatabaseOp = { op: "create"; name: string; charset: string | null; c
 
 export const schemaApi = {
   tableDef: (id: number, db: string, table: string) => invoke<{ def: TableDef; warnings: string[] }>("table_def", { id, db, table }),
-  preview: (db: string, original: TableDef | null, desired: TableDef, sqlite?: boolean) =>
-    invoke<{ statements: string[]; errors: string[] }>("ddl_preview", { db, original, desired, sqlite: sqlite ?? false }),
+  preview: (db: string, original: TableDef | null, desired: TableDef, sqlite?: boolean, postgres?: boolean) =>
+    invoke<{ statements: string[]; errors: string[] }>("ddl_preview", { db, original, desired, sqlite: sqlite ?? false, postgres: postgres ?? false }),
   apply: (id: number, db: string, original: TableDef | null, desired: TableDef) => invoke<string[]>("ddl_apply", { id, db, original, desired }),
   refreshIndex: (id: number) => invoke<Node[]>("refresh_index", { id }),
   tableOp: (id: number, db: string, table: string, operation: TableOp) => invoke<string[]>("table_op", { id, db, table, operation }),
@@ -563,3 +563,25 @@ export interface SourcePreview {
 }
 export interface Grid { columns: string[]; rows: (string | null)[][] }
 export interface ServerCatalog { engines: Grid; charsets: Grid; replication: Grid; replication_note: string | null }
+
+// ---- PostgreSQL backup and restore (pg_dump, pg_restore, psql) ----
+export interface PgDumpOptions { schemas: string[]; format: "sql" | "custom"; content: "all" | "structure" | "data"; clean: boolean; no_owner: boolean }
+export interface PgDumpResult { path: string; bytes: number; elapsed_ms: number; tool: string }
+export interface PgRestoreResult { elapsed_ms: number; tool: string; warnings: string[] }
+export const pgTransferApi = {
+  backup: (id: number, jobId: string, options: PgDumpOptions, dir: string, name: string) => invoke<PgDumpResult>("pg_backup_job", { id, jobId, options, dir, name }),
+  restore: (id: number, jobId: string, path: string, options: { clean: boolean; single_transaction: boolean; no_owner: boolean }) => invoke<PgRestoreResult>("pg_restore_job", { id, jobId, path, options }),
+};
+
+export interface PgRole {
+  name: string; login: boolean; superuser: boolean; createdb: boolean; createrole: boolean; replication: boolean; inherit: boolean;
+  connection_limit: number; valid_until: string | null; member_of: string[]; system: boolean;
+}
+export interface PgGrant { kind: "table" | "schema" | "database"; schema: string; name: string; privileges: string[] }
+export const pgRoleApi = {
+  list: (id: number) => invoke<PgRole[]>("pg_roles", { id }),
+  grants: (id: number, role: string) => invoke<PgGrant[]>("pg_role_grants", { id, role }),
+  preview: (id: number, original: PgRole | null, desired: PgRole, password: string | null, before: PgGrant[], after: PgGrant[]) => invoke<string[]>("pg_role_preview", { id, original, desired, password, before, after }),
+  apply: (id: number, original: PgRole | null, desired: PgRole, password: string | null, before: PgGrant[], after: PgGrant[]) => invoke<void>("pg_role_apply", { id, original, desired, password, before, after }),
+  drop: (id: number, name: string) => invoke<void>("pg_role_drop", { id, name }),
+};

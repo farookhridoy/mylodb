@@ -154,4 +154,22 @@ mod tests {
         assert_eq!(format_sql("  \n", &FormatOptions::default()), Err(FormatError::Empty));
         assert!(format_sql("select delimiter_x from t", &FormatOptions::default()).is_ok(), "only a DELIMITER command counts");
     }
+
+    /// PostgreSQL's own syntax must come out as the same tokens, only laid out differently.
+    #[test]
+    fn postgresql_syntax_keeps_its_tokens() {
+        let squash = |t: &str| t.split_whitespace().collect::<String>().to_lowercase();
+        for sql in [
+            "select a::int, b::text from t where c ilike '%x%' and d = $1 and e @> '{1}'",
+            "select data->>'k' as k, data #>> '{a,b}' from j returning * ",
+            "insert into t (a, b) values (1, 'x') on conflict (a) do update set b = excluded.b returning a",
+            "create function f() returns int language plpgsql as $$ begin return 2; end; $$",
+            "select \"Odd Name\".\"A;b\" from \"Odd Name\" where x = any(array[1,2,3]) and y ~* 'a.*b'",
+            "select * from t where a between 1 and 2 order by 1 desc nulls last limit 5 offset 10",
+            "with r as (select 1) select * from r, lateral (select 2) l",
+        ] {
+            let out = f(sql, FormatOptions::default());
+            assert_eq!(squash(&out), squash(sql), "{out}");
+        }
+    }
 }

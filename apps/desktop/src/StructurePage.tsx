@@ -13,7 +13,11 @@ import { schemaApi } from "./api";
  * a "containing the word" filter, row actions, and a "With selected" menu. Everything that changes data goes through
  * `onPlan`, which shows the exact SQL first.
  */
+const PG_HIDDEN = ["Check table", "Checksum table", "Repair table"];
+const PG_HIDDEN_FILTER = (items: MenuItem[]) => items.filter((i) => !("label" in i) || !PG_HIDDEN.includes(i.label as string)).map((i) => ("label" in i && i.label === "Optimize table" ? { ...i, label: "Vacuum (and analyze)" } : i));
+
 export default function StructurePage(props: {
+  postgres?: boolean;
   connectionId: number;
   db: string;
   readOnly: boolean;
@@ -78,7 +82,8 @@ export default function StructurePage(props: {
   };
   const ask = (f: NonNullable<typeof form>) => setForm(f);
 
-  const withSelected = (): MenuItem[] => [
+  const withSelected = (): MenuItem[] => (props.postgres ? PG_HIDDEN_FILTER : (x: MenuItem[]) => x)(menuItems());
+  const menuItems = (): MenuItem[] => [
     { label: "Copy table…", icon: "copy", disabled: props.readOnly || tablesOnly.length === 0, onClick: () => ask({ title: "Copy tables", hint: "Each table is copied inside this database under the new name.",
         fields: tablesOnly.map((n) => ({ key: n, label: `Copy of ${n}`, value: `${n}_copy` })), option: { label: "Copy the rows too", initial: true },
         make: (v, d) => ({ title: "Copy tables", op: { op: "copy_tables", db, copies: tablesOnly.map((n) => [n, v[n]] as [string, string]), with_data: d } }) }) },
@@ -124,7 +129,7 @@ export default function StructurePage(props: {
         <table className="info admin-table structure" aria-label="Tables">
           <thead><tr>
             <th style={{ width: 26 }}><input type="checkbox" aria-label="Check all" checked={allChecked} onChange={(e) => setChecked(e.target.checked ? new Set(shown.map((r) => r.name)) : new Set())} /></th>
-            <th>Table</th><th>Action</th><th className="num">Rows</th><th>Engine</th><th>Collation</th><th className="num">Size</th><th className="num">Overhead</th>
+            <th>Table</th><th>Action</th><th className="num">Rows</th><th>{props.postgres ? "Type" : "Engine"}</th><th>Collation</th><th className="num">Size</th><th className="num">Overhead</th>
           </tr></thead>
           <tbody>
             {shown.map((r) => (
@@ -140,7 +145,7 @@ export default function StructurePage(props: {
                   <button className="link danger" disabled={props.readOnly} onClick={() => props.onPlan({ op: "drop_tables", db, objects: [[r.name, r.is_view]] }, { title: `Drop ${r.name}`, confirmLabel: "Drop", summary: `${db}.${r.name} will be permanently deleted.` })}>Drop</button>
                 </td>
                 <td className="num" title="Estimate from the server's statistics">{r.is_view ? "" : `≈ ${(r.rows ?? 0).toLocaleString()}`}</td>
-                <td>{r.is_view ? <span className="dim">View</span> : r.engine}</td>
+                <td>{r.is_view ? <span className="dim">View</span> : props.postgres ? "Table" : r.engine}</td>
                 <td className="mono">{r.collation ?? ""}</td>
                 <td className="num">{r.bytes == null ? "" : formatBytes(r.bytes)}</td>
                 <td className="num">{r.overhead ? formatBytes(r.overhead) : ""}</td>
@@ -162,12 +167,13 @@ export default function StructurePage(props: {
       </section>
 
       <section className="admin-card" style={{ maxWidth: 560 }} aria-label="Operations">
-        <h4>Operations on this database</h4>
+        <h4>{props.postgres ? "Operations on this schema" : "Operations on this database"}</h4>
         <div className="admin-row" style={{ marginBottom: 8 }}>
-          <input placeholder="New name" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} disabled={props.readOnly} aria-label="Rename database to" />
+          <input placeholder="New name" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} disabled={props.readOnly} aria-label={props.postgres ? "Rename schema to" : "Rename database to"} />
           <button disabled={props.readOnly || !renameTo.trim() || renameTo.trim() === db}
-                  onClick={() => props.onPlan({ op: "rename_database", old: db, new: renameTo.trim(), collation: null }, { title: `Rename database ${db}`, confirmLabel: "Rename", summary: "MySQL cannot rename a database: the tables are moved to a new one and this one is dropped.", after: () => props.onDatabaseGone(db) })}>Rename</button>
+                  onClick={() => props.onPlan({ op: "rename_database", old: db, new: renameTo.trim(), collation: null }, { title: `Rename ${props.postgres ? "schema" : "database"} ${db}`, confirmLabel: "Rename", summary: props.postgres ? "Queries and functions that name the schema in their text are not changed." : "MySQL cannot rename a database: the tables are moved to a new one and this one is dropped.", after: () => props.onDatabaseGone(db) })}>Rename</button>
         </div>
+        {!props.postgres && <>
         <div className="admin-row" style={{ marginBottom: 8 }}>
           <input placeholder="Copy to…" value={copyTo} onChange={(e) => setCopyTo(e.target.value)} disabled={props.readOnly} aria-label="Copy database to" />
           <label className="check"><input type="checkbox" checked={copyData} onChange={(e) => setCopyData(e.target.checked)} /> with data</label>
@@ -181,6 +187,7 @@ export default function StructurePage(props: {
           <button disabled={props.readOnly || !collation}
                   onClick={() => props.onPlan({ op: "alter_database", name: db, charset: null, collation }, { title: `Change collation of ${db}`, confirmLabel: "Change", summary: "Applies to tables created later. Existing tables keep their own collation." })}>Change</button>
         </div>
+        </>}
       </section>
       {dict && rows && <DataDictionary connectionId={props.connectionId} db={db} tables={rows.filter((r) => !r.is_view).map((r) => r.name)} onClose={() => setDict(false)} />}
 

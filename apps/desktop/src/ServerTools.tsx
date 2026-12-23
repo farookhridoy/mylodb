@@ -14,20 +14,26 @@ type Tab = "overview" | "charts" | "processes" | "variables" | "status" | "maint
 const fmtUptime = (s: number) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return `${d ? d + "d " : ""}${h}h ${m}m`; };
 const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${Math.round(n)} B`);
 
-export default function ServerTools(props: { connectionId: number; nodes: Node[] }) {
+/** PostgreSQL names its counters differently; the pages that expect MySQL's names read these instead. */
+export const PG_STATUS: Record<string, string> = {
+  Questions: "xact_total", Threads_connected: "connections", Threads_running: "active_connections", Innodb_buffer_pool_reads: "blks_read",
+  Innodb_buffer_pool_read_requests: "blks_total", Innodb_rows_read: "tup_read", Innodb_rows_inserted: "tup_inserted", Innodb_rows_updated: "tup_updated", Innodb_rows_deleted: "tup_deleted",
+};
+
+export default function ServerTools(props: { connectionId: number; nodes: Node[]; postgres?: boolean }) {
   const [tab, setTab] = useState<Tab>("overview");
-  const names: [Tab, string][] = [["overview", "Overview"], ["charts", "Charts"], ["processes", "Processes"], ["variables", "Variables"], ["status", "Status"], ["maintenance", "Maintenance"], ["logs", "Logs"]];
+  const names: [Tab, string][] = [["overview", "Overview"], ["charts", "Charts"], ["processes", "Processes"], [props.postgres ? "variables" : "variables", props.postgres ? "Settings" : "Variables"], ["status", "Status"], ["maintenance", "Maintenance"], ["logs", props.postgres ? "Top statements" : "Logs"]];
   return (
     <div className="server-tools">
       <div className="dz-tabs">{names.map(([t, label]) => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{label}</button>)}</div>
       <div className="st-body">
-        {tab === "overview" && <Overview id={props.connectionId} />}
-        {tab === "charts" && <StatusCharts id={props.connectionId} />}
+        {tab === "overview" && <Overview id={props.connectionId} postgres={props.postgres} />}
+        {tab === "charts" && <StatusCharts id={props.connectionId} postgres={props.postgres} />}
         {tab === "processes" && <Processes id={props.connectionId} />}
-        {tab === "variables" && <Variables id={props.connectionId} />}
+        {tab === "variables" && <Variables id={props.connectionId} postgres={props.postgres} />}
         {tab === "status" && <Status id={props.connectionId} />}
-        {tab === "maintenance" && <MaintenanceTab id={props.connectionId} nodes={props.nodes} />}
-        {tab === "logs" && <Logs id={props.connectionId} />}
+        {tab === "maintenance" && <MaintenanceTab id={props.connectionId} nodes={props.nodes} postgres={props.postgres} />}
+        {tab === "logs" && (props.postgres ? <TopStatements id={props.connectionId} postgres /> : <Logs id={props.connectionId} />)}
       </div>
     </div>
   );
@@ -43,7 +49,7 @@ function Spark({ values: raw, color = "#4f8cff" }: { values: number[]; color?: s
   return <svg className="spark" viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points={pts} fill="none" stroke={color} strokeWidth="1.5" vectorEffect="non-scaling-stroke" /></svg>;
 }
 
-function Overview({ id }: { id: number }) {
+function Overview({ id, postgres }: { id: number; postgres?: boolean }) {
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [kpi, setKpi] = useState<{ qps: number[]; conns: number[]; threads: number; running: number; hit: number | null; slow: number; aborted: number; inB: number; outB: number }>(
@@ -55,6 +61,7 @@ function Overview({ id }: { id: number }) {
     const rows = await serverApi.status(id, "global");
     const s: Record<string, number> = {};
     rows.forEach(([k, v]) => { const n = Number(v); if (!isNaN(n)) s[k] = n; });
+    if (postgres) for (const [mysql, pg] of Object.entries(PG_STATUS)) if (s[pg] !== undefined) s[mysql] = s[pg];
     const now = performance.now();
     const prev = last.current;
     // two polls a few milliseconds apart would give a meaningless (or infinite) rate: skip the sample
@@ -74,24 +81,24 @@ function Overview({ id }: { id: number }) {
     <div className="overview">
       {info && (
         <div className="cards">
-          <div className="card"><span className="dim">Server</span><b>MySQL {info.version}</b><span className="dim small">{info.version_comment}</span></div>
+          <div className="card"><span className="dim">Server</span><b>{postgres ? "PostgreSQL" : "MySQL"} {info.version}</b><span className="dim small">{postgres ? "" : info.version_comment}</span></div>
           <div className="card"><span className="dim">Uptime</span><b>{fmtUptime(info.uptime_seconds)}</b></div>
           <div className="card"><span className="dim">Host</span><b>{info.hostname}:{info.port}</b></div>
           <div className="card"><span className="dim">Encryption</span><b>{info.ssl_cipher ?? "none"}</b></div>
-          <div className="card wide"><span className="dim">Data directory</span><code>{info.datadir}</code></div>
+          <div className="card wide"><span className="dim">Data directory</span><code>{info.datadir || "(only a superuser can see it)"}</code></div>
           <div className="card"><span className="dim">Character set</span><b>{info.charset}</b><span className="dim small">{info.collation}</span></div>
           <div className="card"><span className="dim">Max connections</span><b>{info.max_connections}</b></div>
-          <div className="card wide"><span className="dim">SQL mode</span><code>{info.sql_mode || "(empty)"}</code></div>
+          <div className="card wide"><span className="dim">{postgres ? "Search path" : "SQL mode"}</span><code>{(postgres ? info.sql_mode.replace(/^search_path = /, "") : info.sql_mode) || "(empty)"}</code></div>
         </div>
       )}
       <h4>Live (every 2 s)</h4>
       <div className="cards">
-        <div className="card"><span className="dim">Queries / s</span><b>{(kpi.qps.at(-1) ?? 0).toFixed(1)}</b><Spark values={kpi.qps} /></div>
+        <div className="card"><span className="dim">{postgres ? "Transactions / s" : "Queries / s"}</span><b>{(kpi.qps.at(-1) ?? 0).toFixed(1)}</b><Spark values={kpi.qps} /></div>
         <div className="card"><span className="dim">Connections</span><b>{kpi.threads}</b><span className="dim small">{kpi.running} running</span><Spark values={kpi.conns} color="#4cc38a" /></div>
-        <div className="card"><span className="dim">Network</span><b>↓ {fmtBytes(kpi.inB)}/s</b><span className="dim small">↑ {fmtBytes(kpi.outB)}/s</span></div>
-        <div className="card"><span className="dim">Buffer pool hit rate</span><b>{kpi.hit === null ? "n/a" : `${kpi.hit.toFixed(2)}%`}</b></div>
-        <div className="card"><span className="dim">Slow queries (total)</span><b>{kpi.slow.toLocaleString()}</b></div>
-        <div className="card"><span className="dim">Aborted connects</span><b>{kpi.aborted.toLocaleString()}</b></div>
+        {!postgres && <div className="card"><span className="dim">Network</span><b>↓ {fmtBytes(kpi.inB)}/s</b><span className="dim small">↑ {fmtBytes(kpi.outB)}/s</span></div>}
+        <div className="card"><span className="dim">{postgres ? "Cache hit rate" : "Buffer pool hit rate"}</span><b>{kpi.hit === null ? "n/a" : `${kpi.hit.toFixed(2)}%`}</b></div>
+        {!postgres && <div className="card"><span className="dim">Slow queries (total)</span><b>{kpi.slow.toLocaleString()}</b></div>}
+        {!postgres && <div className="card"><span className="dim">Aborted connects</span><b>{kpi.aborted.toLocaleString()}</b></div>}
       </div>
     </div>
   );
@@ -122,7 +129,7 @@ function Processes({ id }: { id: number }) {
     const f = filter.toLowerCase();
     return rows
       .filter((p) => p.id !== selfId)
-      .filter((p) => !hideSleep || p.command !== "Sleep")
+      .filter((p) => !hideSleep || (p.command !== "Sleep" && p.command !== "idle"))
       .filter((p) => !f || [p.user, p.host, p.db, p.command, p.state, p.info].some((v) => (v ?? "").toLowerCase().includes(f)))
       .sort((a, b) => b.time - a.time);
   }, [rows, hideSleep, filter, selfId]);
@@ -188,7 +195,7 @@ function Processes({ id }: { id: number }) {
 
 // ---------------------------------------------------------------- variables
 
-function Variables({ id }: { id: number }) {
+function Variables({ id, postgres }: { id: number; postgres?: boolean }) {
   const [scope, setScope] = useState<VarScope>("global");
   const [vars, setVars] = useState<Variable[]>([]);
   const [filter, setFilter] = useState("");
@@ -199,7 +206,7 @@ function Variables({ id }: { id: number }) {
   const [warnings, setWarnings] = useState<string[]>([]);
   const load = useCallback(() => serverApi.variables(id, scope).then((v) => { setVars(v); setError(null); }).catch((e) => setError(String(e))), [id, scope]);
   useEffect(() => { load(); }, [load]);
-  const shown = useMemo(() => vars.filter((v) => (!filter || v.name.toLowerCase().includes(filter.toLowerCase()) || v.value.toLowerCase().includes(filter.toLowerCase())) && (!changed || (v.source && !["COMPILED", "DYNAMIC"].includes(v.source) || v.source === "DYNAMIC"))), [vars, filter, changed]);
+  const shown = useMemo(() => vars.filter((v) => (!filter || v.name.toLowerCase().includes(filter.toLowerCase()) || v.value.toLowerCase().includes(filter.toLowerCase())) && (!changed || (postgres ? v.source !== "default" : (v.source && !["COMPILED", "DYNAMIC"].includes(v.source) || v.source === "DYNAMIC")))), [vars, filter, changed]);
 
   const apply = async () => {
     if (!confirm) return;
@@ -211,7 +218,7 @@ function Variables({ id }: { id: number }) {
   return (
     <div className="vars">
       <div className="dg-toolbar">
-        <Select value={scope} onChange={(e) => setScope(e.target.value as VarScope)}><option value="global">Global</option><option value="session">This session (read-only)</option></Select>
+        {!postgres && <Select value={scope} onChange={(e) => setScope(e.target.value as VarScope)}><option value="global">Global</option><option value="session">This session (read-only)</option></Select>}
         <input placeholder="Search name or value…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <label className="check" title="Variables whose value was set explicitly or changed at runtime"><input type="checkbox" checked={changed} onChange={(e) => setChanged(e.target.checked)} /> Only changed from default</label>
         <button onClick={load}>⟳</button><span className="grow" /><span className="dim">{shown.length} of {vars.length}</span>
@@ -238,8 +245,8 @@ function Variables({ id }: { id: number }) {
           </tbody>
         </table>
       </div>
-      <div className="dim small note">Changes use SET GLOBAL: they apply to new connections and last until the server restarts. Put permanent settings in the server's option file.</div>
-      {confirm && <ConfirmDialog message={`Run  SET GLOBAL ${confirm.name} = ${confirm.value}  ?`} confirmLabel="Change" onCancel={() => setConfirm(null)} onConfirm={apply} />}
+      <div className="dim small note">{postgres ? "Changes use ALTER SYSTEM SET and a reload: they are saved in postgresql.auto.conf and need superuser rights. A setting marked as needing a restart changes only after one." : "Changes use SET GLOBAL: they apply to new connections and last until the server restarts. Put permanent settings in the server's option file."}</div>
+      {confirm && <ConfirmDialog message={postgres ? `Run  ALTER SYSTEM SET ${confirm.name} = '${confirm.value}'  and reload the configuration?` : `Run  SET GLOBAL ${confirm.name} = ${confirm.value}  ?`} confirmLabel="Change" onCancel={() => setConfirm(null)} onConfirm={apply} />}
     </div>
   );
 }
@@ -302,11 +309,11 @@ function Status({ id }: { id: number }) {
 
 // ---------------------------------------------------------------- maintenance
 
-function MaintenanceTab({ id, nodes }: { id: number; nodes: Node[] }) {
+function MaintenanceTab({ id, nodes, postgres }: { id: number; nodes: Node[]; postgres?: boolean }) {
   const dbs = useMemo(() => nodes.filter((n) => n.kind === "database").map((n) => n.name), [nodes]);
   const [db, setDb] = useState(dbs[0] ?? "");
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [op, setOp] = useState<Maintenance["op"]>("check");
+  const [op, setOp] = useState<Maintenance["op"]>(postgres ? "analyze" : "check");
   const [checkOpt, setCheckOpt] = useState<CheckOption | "">("");
   const [quick, setQuick] = useState(false);
   const [extended, setExtended] = useState(false);
@@ -330,9 +337,9 @@ function MaintenanceTab({ id, nodes }: { id: number; nodes: Node[] }) {
   return (
     <div className="maint">
       <div className="dg-toolbar">
-        <label>Database <Select value={db} onChange={(e) => setDb(e.target.value)}>{dbs.map((d) => <option key={d}>{d}</option>)}</Select></label>
+        <label>{postgres ? "Schema" : "Database"} <Select value={db} onChange={(e) => setDb(e.target.value)}>{dbs.map((d) => <option key={d}>{d}</option>)}</Select></label>
         <label>Operation <Select value={op} onChange={(e) => setOp(e.target.value as Maintenance["op"])}>
-          <option value="check">CHECK TABLE</option><option value="analyze">ANALYZE TABLE</option><option value="optimize">OPTIMIZE TABLE</option><option value="repair">REPAIR TABLE</option></Select></label>
+          {postgres ? <><option value="analyze">ANALYZE</option><option value="optimize">VACUUM (ANALYZE)</option></> : <><option value="check">CHECK TABLE</option><option value="analyze">ANALYZE TABLE</option><option value="optimize">OPTIMIZE TABLE</option><option value="repair">REPAIR TABLE</option></>}</Select></label>
         {op === "check" && <Select value={checkOpt} onChange={(e) => setCheckOpt(e.target.value as CheckOption | "")}><option value="">(default)</option>{["quick", "fast", "changed", "medium", "extended"].map((o) => <option key={o} value={o}>{o.toUpperCase()}</option>)}</Select>}
         {op === "repair" && <>
           <label className="check"><input type="checkbox" checked={quick} onChange={(e) => setQuick(e.target.checked)} /> QUICK</label>
@@ -360,7 +367,7 @@ function MaintenanceTab({ id, nodes }: { id: number; nodes: Node[] }) {
           )}
         </div>
       </div>
-      {confirm && <ConfirmDialog message={op === "optimize" ? `OPTIMIZE rebuilds ${picked.size} table(s) and can lock them for a while on large tables. Continue?` : `REPAIR can drop rows it cannot recover${useFrm ? " and USE_FRM rebuilds the index from the table definition" : ""}. Make sure you have a backup. Continue?`}
+      {confirm && <ConfirmDialog message={op === "optimize" ? (postgres ? `VACUUM reclaims space in ${picked.size} table(s). It does not block reads or writes, but it adds load. Continue?` : `OPTIMIZE rebuilds ${picked.size} table(s) and can lock them for a while on large tables. Continue?`) : `REPAIR can drop rows it cannot recover${useFrm ? " and USE_FRM rebuilds the index from the table definition" : ""}. Make sure you have a backup. Continue?`}
         confirmLabel={op === "optimize" ? "Optimize" : "Repair"} onCancel={() => setConfirm(false)} onConfirm={run} />}
     </div>
   );
@@ -432,7 +439,7 @@ function SlowLog({ id }: { id: number }) {
 }
 
 /** The statements that cost the server most, from the Performance Schema, grouped by their shape (literals replaced by ?). */
-function TopStatements({ id }: { id: number }) {
+function TopStatements({ id, postgres }: { id: number; postgres?: boolean }) {
   const [sort, setSort] = useState("total");
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState<TopStatement[] | null>(null);

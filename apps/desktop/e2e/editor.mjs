@@ -37,6 +37,7 @@ assert.equal(call.cursor, 16, "cursor is sent as a UTF-16 offset");
 assert.equal(call.id, 1);
 ok("typing opens a popup with the backend's suggestions and sends the cursor position");
 
+await page.waitForTimeout(150); // the editor ignores Enter in the popup's first 75 ms, so that a line break typed at that moment stays one
 await page.keyboard.press("Enter");
 assert.equal((await doc()).trim(), "SELECT * FROM orders");
 ok("accepting a suggestion replaces the typed word using the backend's range");

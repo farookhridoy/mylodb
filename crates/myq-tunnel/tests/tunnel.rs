@@ -31,7 +31,22 @@ fn keygen(path: &Path) -> String {
     String::from_utf8(out.stdout).unwrap().split_whitespace().nth(1).unwrap().to_string()
 }
 
+/// Whether an SSH server answers. A connection alone proves nothing: the port was free a moment ago, and a listener of another test may
+/// have been given it (sshd then stops).
+fn greets(port: u16) -> bool {
+    use std::io::Read;
+    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) else { return false };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+    let mut hello = [0u8; 4];
+    s.read_exact(&mut hello).is_ok() && &hello == b"SSH-"
+}
+
 fn start_sshd() -> Option<Sshd> {
+    // another try, with another port, when the first was taken
+    (0..3).find_map(|_| try_sshd())
+}
+
+fn try_sshd() -> Option<Sshd> {
     if !Path::new("/usr/sbin/sshd").exists() || Command::new("ssh-keygen").arg("-?").stderr(Stdio::null()).stdout(Stdio::null()).status().is_err() {
         eprintln!("SKIP: sshd or ssh-keygen not available");
         return None;
@@ -52,10 +67,13 @@ fn start_sshd() -> Option<Sshd> {
     );
     std::fs::write(dir.join("sshd_config"), cfg).unwrap();
     let child = Command::new("/usr/sbin/sshd").args(["-D", "-e", "-f"]).arg(dir.join("sshd_config")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-    let sshd = Sshd { dir, child, port, host_fp };
+    let mut sshd = Sshd { dir, child, port, host_fp };
     for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        if greets(port) {
             return Some(sshd);
+        }
+        if sshd.child.try_wait().is_ok_and(|s| s.is_some()) {
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }

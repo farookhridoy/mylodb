@@ -194,9 +194,9 @@ pub fn build_with(spec: &QuerySpec, d: &dyn Dialect) -> Result<String, String> {
             Op::Le => format!("{c} <= {}", val(one()?)),
             Op::Gt => format!("{c} > {}", val(one()?)),
             Op::Ge => format!("{c} >= {}", val(one()?)),
-            Op::Contains => format!("{c} LIKE {}", d.quote_string(&format!("%{}%", like_escape(one()?)))),
-            Op::StartsWith => format!("{c} LIKE {}", d.quote_string(&format!("{}%", like_escape(one()?)))),
-            Op::EndsWith => format!("{c} LIKE {}", d.quote_string(&format!("%{}", like_escape(one()?)))),
+            Op::Contains => d.like(&c, &d.quote_string(&format!("%{}%", like_escape(one()?)))),
+            Op::StartsWith => d.like(&c, &d.quote_string(&format!("{}%", like_escape(one()?)))),
+            Op::EndsWith => d.like(&c, &d.quote_string(&format!("%{}", like_escape(one()?)))),
             Op::Between => {
                 if f.values.len() != 2 { return Err(format!("the filter on `{}` needs two values", f.column)); }
                 format!("{c} BETWEEN {} AND {}", val(&f.values[0]), val(&f.values[1]))
@@ -342,5 +342,13 @@ mod tests {
         s.limit = Some(5);
         let sql = build_with(&s, &myq_core::Sqlite).unwrap();
         assert_eq!(sql, "SELECT DISTINCT \"c\".\"country\"\nFROM \"shop\".\"customers\" AS \"c\"\nLIMIT 5;");
+    }
+
+    #[test]
+    fn the_postgres_dialect_matches_text_of_any_type_and_case() {
+        let mut s = spec();
+        s.filters = vec![f("c", "id", Op::Contains, &["4_"])];
+        s.limit = Some(5);
+        assert_eq!(build_with(&s, &myq_core::Postgres).unwrap(), "SELECT *\nFROM \"shop\".\"customers\" AS \"c\"\nWHERE \"c\".\"id\"::text ILIKE '%4\\_%'\nLIMIT 5;");
     }
 }

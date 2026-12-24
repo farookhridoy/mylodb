@@ -9,6 +9,8 @@ export default function DataSearchPage(props: {
   connectionId: number;
   database: string;
   databases: string[];
+  /** The "databases" are the schemas of a PostgreSQL database. */
+  postgres?: boolean;
   /** Open a table with one column filter (op `contains` or `eq`). */
   onOpen(db: string, table: string, column: string, op: "contains" | "eq", text: string): void;
 }) {
@@ -37,9 +39,9 @@ export default function DataSearchPage(props: {
   return (
     <div className="admin-page">
       <h2>Data search</h2>
-      <p className="dim small">Finds a value in any table of a database. Matching follows each column's collation (usually case-insensitive); <code>%</code> and <code>_</code> in the text are taken literally. Every table is read once, so a large database can take a while: you can cancel.</p>
+      <p className="dim small">{props.postgres ? <>Finds a value in any table of a schema. "Contains" ignores case, a whole value has to match exactly;</> : <>Finds a value in any table of a database. Matching follows each column's collation (usually case-insensitive);</>} <code>%</code> and <code>_</code> in the text are taken literally. Every table is read once, so a large database can take a while: you can cancel.</p>
       <div className="compare-pickers">
-        <label>Database
+        <label>{props.postgres ? "Schema" : "Database"}
           <Select value={db} onChange={(e) => setDb(e.target.value)}>{props.databases.map((d) => <option key={d} value={d}>{d}</option>)}</Select>
         </label>
         <label className="grow">Search for

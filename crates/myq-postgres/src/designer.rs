@@ -9,6 +9,7 @@ use crate::grid::q;
 use myq_core::{Dialect, Postgres};
 use myq_schema::ddl::{ColumnDef, ColumnDefault, ForeignKeyDef, Generated, IndexColumn, IndexDef, IndexKind, RefAction, TableDef};
 use std::collections::{HashMap, HashSet};
+use tokio_postgres::Client;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -63,7 +64,7 @@ fn literal_default(expr: &str) -> Option<String> {
     None
 }
 
-fn action(code: &str) -> RefAction {
+pub(crate) fn action(code: &str) -> RefAction {
     match code {
         "r" => RefAction::Restrict,
         "c" => RefAction::Cascade,
@@ -75,10 +76,17 @@ fn action(code: &str) -> RefAction {
 
 /// A table as the designer edits it, and what was left out.
 pub async fn read_table_def(b: &PgBackend, schema: &str, table: &str) -> Result<(TableDef, Vec<String>)> {
-    let found = b
+    let c = b.reading().await.map_err(|e| e.0)?;
+    let out = read_def(&c, schema, table).await;
+    b.give_back(c).await;
+    out
+}
+
+pub(crate) async fn read_def(c: &Client, schema: &str, table: &str) -> Result<(TableDef, Vec<String>)> {
+    let found = c
         .query("SELECT c.oid, c.relkind::text, COALESCE(pg_catalog.obj_description(c.oid, 'pg_class'), '') FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2", &[&schema, &table])
         .await
-        .map_err(|e| e.0)?;
+        .map_err(|e| explain(e).0)?;
     let row = found.first().ok_or_else(|| format!("table `{schema}.{table}` not found"))?;
     let (oid, kind, comment): (u32, String, String) = (row.get(0), row.get(1), row.get(2));
     if kind != "r" && kind != "p" {
@@ -88,7 +96,7 @@ pub async fn read_table_def(b: &PgBackend, schema: &str, table: &str) -> Result<
     if kind == "p" {
         warnings.push("this table is partitioned: how it is partitioned is not shown and is left unchanged".to_string());
     }
-    let rows = b
+    let rows = c
         .query(
             "SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text,
                 CASE WHEN a.attcollation <> t.typcollation THEN (SELECT l.collname::text FROM pg_catalog.pg_collation l WHERE l.oid = a.attcollation) END,
@@ -98,7 +106,7 @@ pub async fn read_table_def(b: &PgBackend, schema: &str, table: &str) -> Result<
             &[&oid],
         )
         .await
-        .map_err(|e| e.0)?;
+        .map_err(|e| explain(e).0)?;
     let columns = rows
         .iter()
         .map(|r| {
@@ -130,7 +138,7 @@ pub async fn read_table_def(b: &PgBackend, schema: &str, table: &str) -> Result<
             }
         })
         .collect();
-    let found = b
+    let found = c
         .query(
             "SELECT x.relname::text, i.indisprimary, i.indisunique,
                 m.amname <> 'btree' OR i.indexprs IS NOT NULL OR i.indpred IS NOT NULL OR i.indnatts <> i.indnkeyatts OR NOT i.indimmediate OR EXISTS (SELECT 1 FROM pg_catalog.pg_constraint e WHERE e.conindid = i.indexrelid AND e.contype = 'x'),
@@ -141,7 +149,7 @@ pub async fn read_table_def(b: &PgBackend, schema: &str, table: &str) -> Result<
             &[&oid],
         )
         .await
-        .map_err(|e| e.0)?;
+        .map_err(|e| explain(e).0)?;
     let mut indexes = Vec::new();
     for r in &found {
         let (name, primary, unique, special): (String, bool, bool, bool) = (r.get(0), r.get(1), r.get(2), r.get(3));
@@ -157,7 +165,7 @@ pub async fn read_table_def(b: &PgBackend, schema: &str, table: &str) -> Result<
             columns: names.into_iter().zip(desc).map(|(name, desc)| IndexColumn { name, length: None, desc }).collect(),
         });
     }
-    let found = b
+    let found = c
         .query(
             "SELECT k.conname::text, n.nspname::text, t.relname::text,
                 ARRAY(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY u(num, ord) JOIN pg_catalog.pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.num ORDER BY u.ord),
@@ -168,7 +176,7 @@ pub async fn read_table_def(b: &PgBackend, schema: &str, table: &str) -> Result<
             &[&oid],
         )
         .await
-        .map_err(|e| e.0)?;
+        .map_err(|e| explain(e).0)?;
     let mut foreign_keys = Vec::new();
     for r in &found {
         let name: String = r.get(0);
@@ -329,7 +337,7 @@ fn create_index_sql(table: &str, i: &IndexDef) -> String {
     format!("CREATE {}INDEX {} ON {table} ({})", if i.kind == IndexKind::Unique { "UNIQUE " } else { "" }, q(&i.name), index_columns(i, true))
 }
 
-fn foreign_key_sql(schema: &str, f: &ForeignKeyDef) -> String {
+pub(crate) fn foreign_key_sql(schema: &str, f: &ForeignKeyDef) -> String {
     let list = |v: &[String]| v.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
     format!(
         "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{} ({}) ON DELETE {} ON UPDATE {}",

@@ -718,7 +718,6 @@ export default function App() {
   const isPg = caps?.flavor === "postgres";
   setDoubleQuotes(isPg);
   /** The pages that still need a MySQL, MariaDB or (for some) SQLite connection say so for PostgreSQL. */
-  const notYetForPg = (what: string) => { if (isPg) setStatus(`${what} for PostgreSQL is not available yet`); return isPg; };
   const reloadIndex = async () => { if (activeId !== null) { meta.reset(); setIndex(await schemaApi.refreshIndex(activeId)); } };
 
   const openNewTable = (database: string, name: string, columns: number) => {
@@ -764,7 +763,6 @@ export default function App() {
   };
 
   const openSearch = (db: string | null) => {
-    if (notYetForPg("Data search")) return;
     const target = db ?? selectedDb ?? databases[0];
     if (!target) return setStatus("Connect and select a database first");
     const existing = tabs.find((t) => t.kind === "search");
@@ -785,7 +783,6 @@ export default function App() {
   };
 
   const openEr = (db: string | null) => {
-    if (notYetForPg("The ER diagram")) return;
     const target = db ?? selectedDb ?? databases[0];
     if (!target) return setStatus("Connect and select a database first");
     const existing = tabs.find((t) => t.kind === "er" && t.table?.db === target);
@@ -796,7 +793,6 @@ export default function App() {
   };
 
   const openBuilder = (db: string | null) => {
-    if (notYetForPg("The query builder")) return;
     const target = db ?? selectedDb ?? databases[0];
     if (!target) return setStatus("Connect and select a database first");
     const existing = tabs.find((t) => t.kind === "builder" && t.table?.db === target);
@@ -806,15 +802,15 @@ export default function App() {
     setActiveTab(t.id);
   };
 
-  /** Compare the rows of two tables (MySQL and MariaDB, any two open connections). */
+  /** Compare the rows of two tables, on any two open connections of the same kind. */
   const openDataCompare = (preset?: { db: string; table: string }) => {
-    if (isSqlite || isPg) return setStatus("Comparing data needs MySQL or MariaDB connections.");
+    if (isSqlite) return setStatus("Comparing data is not available for SQLite files.");
     const t: QueryTab = { id: uid(), title: preset ? `Data: ${preset.table}` : "Compare data", sql: "", database: preset?.db ?? null, kind: "datacompare", dataPreset: preset };
     setTabs([...tabs, t]);
     setActiveTab(t.id);
   };
   const openCopyDatabase = (db: string | null) => {
-    if (isSqlite || isPg) return setStatus("Copying a database needs MySQL or MariaDB connections.");
+    if (isSqlite) return setStatus("Copying a database is not available for SQLite files.");
     if (!db) return setStatus("Select a database in the tree first");
     setCopyDb({ db });
   };
@@ -957,6 +953,7 @@ export default function App() {
     setTreeMenu({ x: e.clientX, y: e.clientY, items: [
       { label: "View Data", icon: "grid", onClick: () => openTable(d, t) },
       { label: "Design table…", icon: "edit", onClick: () => openDesigner(d, t) },
+      { label: "Compare data with another table…", icon: "transfer", onClick: () => openDataCompare({ db: d, table: t }) },
       { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: t }) },
       { label: "Read data in SQL console", icon: "terminal", onClick: () => selectInEditor(d, t) },
       { label: lockedTable === t && selectedDb === d ? "Unlock the filter" : "Lock the filter to this table", icon: "filter", onClick: () => (lockedTable === t && selectedDb === d ? unlock() : lockTable(d, t)) },
@@ -1105,6 +1102,13 @@ export default function App() {
         { label: "Back up this schema…", icon: "export", onClick: () => openTransfer({ tab: "backup", db: d }) },
         { label: "Restore a backup…", icon: "import", disabled: readOnly, onClick: () => openTransfer({ tab: "restore" }) },
         { separator: true },
+        { label: "Structure (all tables)", icon: "table", onClick: () => openStructure(d) },
+        { label: "Search data…", icon: "search", onClick: () => openSearch(d) },
+        { label: "ER diagram…", icon: "diagram", onClick: () => openEr(d) },
+        { label: "Query builder…", icon: "sql", onClick: () => openBuilder(d) },
+        { label: "Compare schemas…", icon: "transfer", disabled: readOnly, onClick: () => openCompare(d) },
+        { label: "Copy this schema…", icon: "export", onClick: () => openCopyDatabase(d) },
+        { separator: true },
       );
       items.push({ label: "Refresh", icon: "refresh", shortcut: "F5", onClick: () => reloadIndex() });
       return setTreeMenu({ x: e.clientX, y: e.clientY, items });
@@ -1155,7 +1159,7 @@ export default function App() {
   };
 
   const analyse = async (kind: "explain" | "analyze" | "profile") => {
-    if (activeId === null || !editorTab || !editor.current || (kind === "profile" && notYetForPg("Profiling"))) return;
+    if (activeId === null || !editorTab || !editor.current) return;
     const tabId = editorTab.id;
     const database = editorTab.database;
     const sql = await editor.current.analysisTarget();
@@ -1399,7 +1403,7 @@ export default function App() {
                   <span className="sep" />
                   <button onClick={() => analyse("explain")} title="Explain the selected statement, or the one at the cursor"><Icon name="diagram" />Explain</button>
                   <button onClick={() => analyse("analyze")} disabled={caps?.explain_analyze.available === false} title={caps?.explain_analyze.available === false ? (caps.explain_analyze.reason ?? "Not available on this server") : "EXPLAIN ANALYZE: runs the SELECT and shows real timings"}><Icon name="pulse" />Analyze</button>
-                  {!isPg && <button onClick={() => analyse("profile")} title="Run the SELECT and show stage timings and the work it caused"><Icon name="clock" />Profile</button>}
+                  <button onClick={() => analyse("profile")} title="Run the SELECT and show stage timings and the work it caused"><Icon name="clock" />Profile</button>
                   {formatError && <span className="error small">{formatError}</span>}
                   <span className="grow" />
                   <label className="dbsel" title="The database this script runs in"><span className="lbl-db">Database</span>
@@ -1413,7 +1417,7 @@ export default function App() {
                   <Editor ref={editor} postgres={isPg} tabId={editorTab.id} initialDoc={editorTab.sql} onChange={(sql) => patchTab(editorTab.id, { sql })} onRun={run} onFormat={formatSql} connectionId={activeId} database={editorTab.database} dark={theme.resolved === "dark"} theme={theme.palette} scheme={prefsOpen ? livePrefs.editorScheme : prefs.editorScheme} />
                 </div>
                 <Splitter axis="y" label="Resize the console" onDrag={consoleSize.adjust} onReset={consoleSize.reset} />
-                <ResultsPane
+                <ResultsPane postgres={isPg}
                   key={editorTab.id}
                   run={runs[editorTab.id]}
                   analysis={analyses[editorTab.id]}
@@ -1456,7 +1460,7 @@ export default function App() {
                   after: () => { setDbRefresh((n) => n + 1); setTabs((prev) => { const rest = prev.filter((t) => !(t.table && names.includes(t.table.db))); return rest.length ? rest : [newTab(1)]; }); } })} />
             )}
             {tab.kind === "search" && tab.table && (
-              <DataSearchPage key={`${activeId}:${tab.id}`} connectionId={activeId} database={tab.table.db} databases={databases}
+              <DataSearchPage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} database={tab.table.db} databases={databases}
                 onOpen={(db, table, column, op, text) => openTable(db, table, { [column]: { op, text, text2: "" } })} />
             )}
             {tab.kind === "advisor" && tab.table && (
@@ -1464,18 +1468,18 @@ export default function App() {
                 onApply={(statements, summary) => setPlanDlg({ title: `Index changes: ${tab.table!.db}`, summary, statements, confirmLabel: "Apply changes", after: () => setDbRefresh((n) => n + 1) })} />
             )}
             {tab.kind === "datacompare" && (
-              <DataComparePage key={tab.id} connections={connections.filter((c) => c.id !== null && openIds.includes(c.id))} activeId={activeId} preset={tab.dataPreset} onStatus={setStatus} onChanged={() => { reloadIndex(); }} />
+              <DataComparePage key={tab.id} postgres={isPg} connections={connections.filter((c) => c.id !== null && openIds.includes(c.id))} activeId={activeId} preset={tab.dataPreset} onStatus={setStatus} onChanged={() => { reloadIndex(); }} />
             )}
             {tab.kind === "er" && tab.table && (
               <ErDiagramPage key={`${activeId}:${tab.id}`} connectionId={activeId} database={tab.table.db} onOpenTable={(d, t) => openTable(d, t)} />
             )}
             {tab.kind === "builder" && tab.table && (
-              <QueryBuilderPage key={`${activeId}:${tab.id}`} connectionId={activeId} database={tab.table.db}
+              <QueryBuilderPage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} database={tab.table.db}
                 tables={index.filter((n) => n.database === tab.table!.db && n.kind === "table").map((n) => n.name)}
                 onUse={(sql, run) => { const t = addTab(sql, tab.table!.db); if (run) runSql(t.id, sql, tab.table!.db); }} />
             )}
             {tab.kind === "compare" && tab.table && (
-              <SchemaComparePage key={`${activeId}:${tab.id}`} connectionId={activeId} targetDb={tab.table.db} databases={databases}
+              <SchemaComparePage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} targetDb={tab.table.db} databases={databases}
                 connections={openIds.map((i) => ({ id: i, name: connections.find((c) => c.id === i)?.name ?? `#${i}` }))}
                 onApply={(statements, summary) => setPlanDlg({ title: `Compare schemas: ${tab.table!.db}`, summary, statements, confirmLabel: "Apply changes", after: () => setDbRefresh((n) => n + 1) })} />
             )}
@@ -1615,7 +1619,7 @@ export default function App() {
         <SchedulesDialog connectionId={activeId} connectionName={active?.name ?? `#${activeId}`} databases={databases} postgres={isPg} onClose={() => setSchedulesOpen(false)} />
       )}
       {copyDb && activeId !== null && (
-        <CopyDatabaseDialog connections={connections.filter((c) => c.id !== null && openIds.includes(c.id))} sourceId={activeId} sourceDb={copyDb.db} onClose={() => setCopyDb(null)} onDone={(m) => { setStatus(m); reloadIndex(); }} />
+        <CopyDatabaseDialog postgres={isPg} connections={connections.filter((c) => c.id !== null && openIds.includes(c.id))} sourceId={activeId} sourceDb={copyDb.db} onClose={() => setCopyDb(null)} onDone={(m) => { setStatus(m); reloadIndex(); }} />
       )}
       {usages && activeId !== null && (
         <UsagesDialog connectionId={activeId} db={usages.db} table={usages.table} columns={index.filter((n) => n.kind === "column" && n.database === usages.db && n.parent === usages.table).map((n) => n.name)} onClose={() => setUsages(null)} />

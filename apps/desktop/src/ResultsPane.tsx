@@ -19,7 +19,8 @@ type TabId = string; // "r0", "r1", … | "profile" | "explain" | "messages" | "
  * The tabs under the console: Results, Profile, Messages, Table Data (table tabs), Info and History, in that order.
  * An Explain tab appears when a plan was requested.
  */
-export default function ResultsPane({ run, analysis, data, dataLabel = "Table Data", onProfile, info, history }: {
+export default function ResultsPane({ postgres, run, analysis, data, dataLabel = "Table Data", onProfile, info, history }: {
+  postgres?: boolean;
   run: RunState | undefined; analysis?: Analysis;
   /** The table's own data grid (table tabs). It is the default view; running a query shows its result next to it. */
   data?: React.ReactNode; dataLabel?: string;
@@ -71,7 +72,7 @@ export default function ResultsPane({ run, analysis, data, dataLabel = "Table Da
     if (showing === "data") return data;
     if (showing === "explain") return explain ? <AnalysisPane a={explain} /> : null;
     if (showing === "profile") {
-      return profile ? <AnalysisPane a={profile} /> : (
+      return profile ? <AnalysisPane a={profile} postgres={postgres} /> : (
         <div className="empty">
           <p>Profile runs the statement at the cursor and shows where the time went.</p>
           {onProfile && <button onClick={onProfile}><Icon name="pulse" /> Profile the statement</button>}

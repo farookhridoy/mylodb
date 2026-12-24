@@ -908,3 +908,252 @@ async fn a_setting_can_be_changed_and_reset() {
     assert_eq!(value("search_path"), "\"$user\", public");
     assert!(value("shared_buffers").ends_with("MB"), "{}", value("shared_buffers"));
 }
+
+/// Run a script and stop at its first error.
+async fn must(b: &PgBackend, sql: &str) -> Vec<Vec<Option<String>>> {
+    let r = b.run(None, sql).await.unwrap();
+    for x in &r {
+        assert!(x.error.is_none(), "{:?} in {}", x.error, x.sql);
+    }
+    r.last().and_then(|r| r.sets.first()).map(|s| s.rows.clone()).unwrap_or_default()
+}
+
+/// The statements as the app runs a plan: in one transaction.
+async fn run_plan(b: &PgBackend, statements: &[String]) {
+    must(b, &format!("BEGIN; {}; COMMIT", statements.iter().map(|s| s.trim_end_matches(';')).collect::<Vec<_>>().join("; "))).await;
+}
+
+#[tokio::test]
+async fn data_search_finds_text_in_any_table() {
+    with_schema("search", |_cfg, b, s| async move {
+        must(&b, &format!(
+            "CREATE TYPE {s}.mood AS ENUM ('sad', 'Needle');
+             CREATE TABLE {s}.\"Odd name\" (id int, \"a\"\"b\" text, m {s}.mood, j jsonb, raw bytea);
+             INSERT INTO {s}.\"Odd name\" VALUES (1, 'a needle 5%', 'Needle', '{{\"k\": \"NEEDLE\"}}', '\\x00'), (2, 'none', 'sad', NULL, NULL), (55, NULL, NULL, NULL, NULL);
+             CREATE TABLE {s}.nums (n int); INSERT INTO {s}.nums VALUES (55);
+             CREATE TABLE {s}.part (id int, t text) PARTITION BY RANGE (id); CREATE TABLE {s}.part_1 PARTITION OF {s}.part FOR VALUES FROM (0) TO (10); INSERT INTO {s}.part VALUES (1, 'needle')"
+        )).await;
+        let find = |needle: &str, exact: bool, all: bool| {
+            let (b, s, req) = (b.clone(), s.clone(), myq_data::SearchRequest { needle: needle.into(), exact, all_columns: all, tables: None });
+            async move { myq_postgres::search_schema(&b, &s, &req, &CancelToken::new(), &mut |_, _| {}).await.unwrap() }
+        };
+        let r = find("needle", false, false).await;
+        let hit = |t: &str| r.hits.iter().find(|h| h.table == t).unwrap();
+        assert_eq!((hit("Odd name").rows, hit("Odd name").columns.clone()), (1, vec![("a\"b".into(), 1), ("m".into(), 1), ("j".into(), 1)]));
+        assert_eq!(hit("part").rows, 1);
+        assert_eq!((r.hits.len(), r.tables_total, r.skipped.len()), (2, 3, 1), "a partition is not a table of its own: {r:?}");
+        assert_eq!(find("5%", false, false).await.hits.len(), 1, "% is taken literally");
+        assert!(find("needle", true, false).await.hits.iter().all(|h| h.table == "part"), "whole values, with their case");
+        assert_eq!(find("55", true, true).await.hits.len(), 2, "numbers too when asked");
+        let token = CancelToken::new();
+        token.cancel().await.unwrap();
+        let req = myq_data::SearchRequest { needle: "x".into(), exact: false, all_columns: false, tables: None };
+        assert!(myq_postgres::search_schema(&b, &s, &req, &token, &mut |_, _| {}).await.unwrap().cancelled);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_diagram_has_every_table_and_key() {
+    with_schema("er", |_cfg, b, s| async move {
+        must(&b, &format!(
+            "CREATE TABLE {s}.p (a int, b varchar(5), PRIMARY KEY (a, b));
+             CREATE TABLE {s}.c (id int PRIMARY KEY, pb varchar(5), pa int, CONSTRAINT \"to p\" FOREIGN KEY (pa, pb) REFERENCES {s}.p (a, b) ON DELETE CASCADE)"
+        )).await;
+        let m = myq_postgres::er_model(&b, &s).await.unwrap();
+        assert_eq!(m.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["c", "p"]);
+        assert!(m.tables[1].columns.iter().all(|c| c.primary && !c.nullable) && m.tables[1].columns[1].column_type == "character varying(5)");
+        let r = &m.relations[0];
+        assert_eq!((r.name.as_str(), r.columns.clone(), r.ref_columns.clone()), ("to p", vec!["pa".to_string(), "pb".into()], vec!["a".to_string(), "b".into()]));
+        assert_eq!((r.ref_schema.as_str(), r.on_delete.as_str(), r.on_update.as_str()), (s.as_str(), "CASCADE", "NO ACTION"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mistakes_are_found_without_running_anything() {
+    with_schema("check", |_cfg, b, s| async move {
+        must(&b, &format!("CREATE TABLE {s}.t (id int, name text)")).await;
+        let check = |sql: &str| {
+            let (b, s, sql) = (b.clone(), s.clone(), sql.to_string());
+            async move {
+                let found = myq_postgres::diagnose(&b, Some(&s), &sql).await.unwrap();
+                let units: Vec<u16> = sql.encode_utf16().collect();
+                found.iter().map(|d| (String::from_utf16(&units[d.from..d.to]).unwrap(), d.message.clone())).collect::<Vec<_>>()
+            }
+        };
+        assert!(check("SELECT name::text || $$x;y$$ FROM t WHERE id = 1; INSERT INTO t VALUES (1, 'a') ON CONFLICT DO NOTHING; VACUUM t").await.is_empty());
+        let found = check("SELECT '😀 é'; SELECT nme FROM t; SELECT * FROM missing; SELEC 1; SELECT nope(1)").await;
+        assert_eq!(found.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["nme", "missing", "SELEC", "nope"], "{found:?}");
+        assert!(check("SELECT * FROM").await.is_empty(), "still being typed");
+        assert!(check("CREATE TABLE fresh (a int); SELECT a FROM fresh").await.is_empty(), "made by the script itself");
+        assert_eq!(check("CREATE TABLE fresh (a int); SELEC a").await.len(), 1, "syntax is still checked");
+        check("DELETE FROM t; DROP TABLE t; INSERT INTO t VALUES (9)").await;
+        assert_eq!(must(&b, &format!("SELECT count(*) FROM {s}.t")).await[0][0].as_deref(), Some("0"), "nothing ran");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_profile_adds_up() {
+    with_schema("profile", |_cfg, b, s| async move {
+        must(&b, &format!("CREATE TABLE {s}.t AS SELECT g AS id, repeat('x', 50) AS pad FROM generate_series(1, 20000) g")).await;
+        let r = myq_postgres::profile(&b, Some(&s), "WITH w AS MATERIALIZED (SELECT id FROM t WHERE id % 2 = 0) SELECT a.id FROM w a JOIN w b USING (id) ORDER BY 1 DESC").await.unwrap();
+        assert_eq!(r.rows_returned, 10_000);
+        let total: f64 = r.stages.iter().map(|x| x.ms).sum();
+        assert!(r.stages[0].name == "Planning" && total <= r.elapsed_ms as f64 * 1.1 + 2.0, "{total} ms of {} in {:?}", r.elapsed_ms, r.stages);
+        assert!(r.counters.iter().any(|c| c.name == "Rows read by sequential scans" && c.value == 20_000), "{:?}", r.counters);
+        for refused in ["DELETE FROM t", "WITH d AS (DELETE FROM t RETURNING 1) SELECT * FROM d", "SELECT 1; SELECT 2"] {
+            assert!(myq_postgres::profile(&b, Some(&s), refused).await.is_err(), "{refused}");
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_schema_is_made_like_another() {
+    with_schema("cmp", |_cfg, b, s| async move {
+        let t = format!("{s}_target");
+        must(&b, &format!(
+            "DROP SCHEMA IF EXISTS {t} CASCADE; CREATE SCHEMA {t}; CREATE TYPE {s}.mood AS ENUM ('ok'); CREATE TYPE {t}.mood AS ENUM ('ok');
+             CREATE TABLE {s}.same (id serial PRIMARY KEY, m {s}.mood DEFAULT 'ok'); CREATE TABLE {t}.same (id serial PRIMARY KEY, m {t}.mood DEFAULT 'ok');
+             CREATE TABLE {s}.z_parent (id int PRIMARY KEY, label varchar(20) NOT NULL DEFAULT 'x', CHECK (id > 0)); CREATE INDEX lbl ON {s}.z_parent (label);
+             CREATE TABLE {s}.a_child (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, m {s}.mood NOT NULL DEFAULT 'ok', parent int REFERENCES {s}.z_parent ON DELETE CASCADE)"
+        )).await;
+        must(&b, &format!("CREATE TABLE {t}.z_parent (id int PRIMARY KEY, label varchar(5), old int); INSERT INTO {t}.z_parent VALUES (1, 'keep', 2);
+             CREATE TABLE {t}.gone_a (id int PRIMARY KEY); CREATE TABLE {t}.gone_b (id int REFERENCES {t}.gone_a)")).await;
+        let (d, warnings) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
+        assert_eq!(d.identical, 1, "{:#?}", d.changes);
+        assert_eq!(d.changes.iter().map(|c| c.table.as_str()).collect::<Vec<_>>(), ["a_child", "z_parent", "gone_b", "gone_a"]);
+        assert!(warnings.iter().any(|w| w.contains("check constraint")), "{warnings:?}");
+        run_plan(&b, &d.script(&d.changes.iter().map(|c| c.table.clone()).collect::<Vec<_>>())).await;
+        let (again, _) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
+        assert!(again.changes.is_empty(), "{:#?}", again.changes);
+        assert_eq!(must(&b, &format!("SELECT label FROM {t}.z_parent")).await[0][0].as_deref(), Some("keep"));
+        // the new table uses the target's own type and parent
+        must(&b, &format!("INSERT INTO {t}.a_child (m, parent) VALUES ('ok'::{t}.mood, 1); DROP TABLE {t}.a_child, {t}.same; DROP TYPE {t}.mood")).await;
+        let (_, warnings) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
+        assert!(warnings[0].contains("mood"), "{warnings:?}");
+        must(&b, &format!("DROP SCHEMA {t} CASCADE")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_table_is_made_to_hold_the_same_rows() {
+    with_schema("sync", |_cfg, b, s| async move {
+        for t in ["a", "b"] {
+            must(&b, &format!("CREATE TABLE {s}.{t} (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, r real, n numeric(10,2), ts timestamptz, raw bytea, tags text[], j jsonb, ch char(4), twice bigint GENERATED ALWAYS AS (id * 2) STORED)")).await;
+        }
+        must(&b, &format!(
+            "INSERT INTO {s}.a (r, n, ts, raw, tags, j, ch) VALUES (1.1, 'NaN', '2026-01-02 03:04:05.678+06', '\\x00ff5c', '{{a,\"b c\",NULL}}', '{{\"k\": \"it''s \\\\\\\\ x\"}}', 'ab'), (NULL, 5, NULL, '\\x', NULL, 'null', ''), (2.5, 1, NULL, NULL, '{{}}', NULL, NULL);
+             INSERT INTO {s}.b (r, n) VALUES (9, 9); INSERT INTO {s}.b (id, n) OVERRIDING SYSTEM VALUE VALUES (77, 1)"
+        )).await;
+        let key = myq_postgres::primary_key(&b, &s, "a").await.unwrap();
+        assert_eq!(key, ["id"]);
+        let diff = || async {
+            let (x, y) = (myq_postgres::read_table(&b, &s, "a", None).await.unwrap(), myq_postgres::read_table(&b, &s, "b", None).await.unwrap());
+            assert!(x.cols.iter().all(|c| c.name != "twice"));
+            myq_transfer::diff_tables(&x, &y, &key).unwrap()
+        };
+        let d = diff().await;
+        assert_eq!((d.changed.len(), d.only_source.len(), d.only_target.len()), (1, 2, 1));
+        let mut statements = myq_transfer::sync_statements(&d, &format!("\"{s}\".\"b\""), myq_transfer::SyncOptions { delete_extra: true, postgres: true, ..Default::default() });
+        statements.extend(myq_postgres::continue_numbering(&b, &s, "b").await.unwrap());
+        // a failure undoes all of it
+        let mut bad = statements.clone();
+        bad.push("SELECT 1/0".into());
+        assert!(myq_postgres::apply_sync(&b, &bad, false).await.unwrap_err().contains("nothing was changed"));
+        assert_eq!(diff().await.only_source.len(), 2);
+        myq_postgres::apply_sync(&b, &statements, false).await.unwrap();
+        let d = diff().await;
+        assert_eq!((d.same, d.changed.len(), d.only_source.len(), d.only_target.len()), (3, 0, 0, 0));
+        must(&b, &format!("INSERT INTO {s}.b (n) VALUES (4)")).await; // its number is free
+        assert!(myq_postgres::read_table(&b, &s, "a", Some("id = 1 -- one")).await.unwrap().rows.len() == 1);
+        assert!(myq_postgres::read_table(&b, &s, "a", Some("true); COMMIT; DROP TABLE a; SELECT (1")).await.is_err());
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_schema_is_copied_under_another_name() {
+    with_schema("copy", |cfg, b, s| async move {
+        let t = format!("{s}_Two");
+        let q = format!("\"{t}\"");
+        must(&b, &format!(
+            "DROP SCHEMA IF EXISTS {q} CASCADE; CREATE TYPE {s}.mood AS ENUM ('ok');
+             CREATE TABLE {s}.p (id serial PRIMARY KEY, m {s}.mood, note text); CREATE TABLE {s}.c (id int PRIMARY KEY, p int REFERENCES {s}.p);
+             INSERT INTO {s}.p (m, note) VALUES ('ok', E'CREATE SCHEMA x;\\nCOPY y FROM stdin;'), ('ok', NULL); INSERT INTO {s}.c VALUES (1, 2);
+             CREATE VIEW {s}.v AS SELECT p.id FROM {s}.p JOIN {s}.c ON c.p = p.id;
+             CREATE FUNCTION {s}.f() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM {s}.p'"
+        )).await;
+        let dir = std::env::temp_dir().join(format!("mylodb_copytest_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stop = AtomicBool::new(false);
+        let run = |target: String, into: PgBackend| {
+            let (b, s, dir, stop) = (&b, &s, &dir, &stop);
+            async move { myq_postgres::copy_schema(b, s, &into, &target, true, dir, stop, &mut |_| {}).await }
+        };
+        let done = match run(t.clone(), b.clone()).await {
+            Err(e) if e.contains("not found on this computer") || e.contains("older than the server") => return eprintln!("SKIP: {e}"),
+            r => r.unwrap(),
+        };
+        assert_eq!((done.tables, done.rows), (2, 3));
+        assert!(done.warnings.iter().any(|w| w.contains(" f.")), "{:?}", done.warnings);
+        // the copy stands on its own: its view, key, type and numbering are not the original's
+        must(&b, &format!("DELETE FROM {s}.c; INSERT INTO {q}.p (m) VALUES ('ok')")).await;
+        let row = must(&b, &format!("SELECT (SELECT count(*) FROM {q}.v), (SELECT count(*) FROM {s}.v), (SELECT max(id) FROM {q}.p), (SELECT count(*) FROM {s}.p), (SELECT note FROM {q}.p WHERE id = 1), (SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'mylodb_aside%')")).await.remove(0);
+        assert_eq!(row.iter().map(|c| c.as_deref().unwrap()).collect::<Vec<_>>(), ["1", "0", "3", "2", "CREATE SCHEMA x;\nCOPY y FROM stdin;", "0"]);
+        assert!(run(t.clone(), b.clone()).await.unwrap_err().contains("not empty"));
+        assert!(run(format!("{s}_ro"), PgBackend::new(ConnConfig { read_only: true, ..cfg.clone() })).await.is_err());
+
+        // into another database, where an empty schema of that name waits
+        let other = format!("mylodb_itest_copydb_{}", std::process::id());
+        must(&b, &format!("DROP DATABASE IF EXISTS {other}")).await;
+        must(&b, &format!("CREATE DATABASE {other}")).await;
+        let far = PgBackend::new(ConnConfig { database: Some(other.clone()), ..cfg.clone() });
+        must(&far, &format!("CREATE SCHEMA {q}")).await;
+        let there = run(t.clone(), far.clone()).await;
+        let same = run(s.clone(), far.clone()).await;
+        let count = b_count(&far, &format!("SELECT (SELECT count(*) FROM {q}.p) + (SELECT count(*) FROM {s}.p)")).await;
+        // an error undoes the whole copy: a table that needs a type of another schema
+        must(&b, &format!("CREATE TYPE public.mylodb_itest_far AS ENUM ('a'); CREATE TABLE {s}.needs (x public.mylodb_itest_far)")).await;
+        let failed = run("broken".into(), far.clone()).await;
+        must(&b, &format!("DROP TABLE {s}.needs; DROP TYPE public.mylodb_itest_far")).await;
+        let left = b_count(&far, &format!("SELECT count(*) FROM pg_namespace WHERE nspname IN ('broken', '{s}')")).await;
+        drop(far);
+        must(&b, &format!("DROP DATABASE {other} WITH (FORCE)")).await;
+        must(&b, &format!("DROP SCHEMA {q} CASCADE")).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        there.unwrap();
+        same.unwrap();
+        assert_eq!(count, "4");
+        assert!(failed.is_err());
+        assert_eq!(left, "1", "the schema that was there is back under its name, and nothing of the failed copy stays");
+    })
+    .await
+}
+
+async fn b_count(b: &PgBackend, sql: &str) -> String {
+    must(b, sql).await[0][0].clone().unwrap()
+}
+
+#[tokio::test]
+async fn a_script_runs_in_the_chosen_schema_or_not_at_all() {
+    with_schema("script", |_cfg, b, s| async move {
+        let path = std::env::temp_dir().join(format!("mylodb_script_{}.sql", std::process::id()));
+        let options = RestoreOptions { single_transaction: true, schema: Some(s.clone()), ..Default::default() };
+        let stop = AtomicBool::new(false);
+        std::fs::write(&path, "CREATE TABLE made (a int); INSERT INTO made VALUES (1);").unwrap();
+        match restore(&b, &path, &options, &stop, &mut |_| {}).await {
+            Err(e) if e.contains("not found on this computer") || e.contains("older than the server") => return eprintln!("SKIP: {e}"),
+            r => r.unwrap(),
+        };
+        std::fs::write(&path, "INSERT INTO made VALUES (2); INSERT INTO made VALUES ('x');").unwrap();
+        assert!(restore(&b, &path, &options, &stop, &mut |_| {}).await.is_err());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(must(&b, &format!("SELECT count(*) FROM {s}.made")).await[0][0].as_deref(), Some("1"));
+    })
+    .await
+}

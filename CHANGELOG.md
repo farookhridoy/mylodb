@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-PostgreSQL, parts two and three.
+PostgreSQL, parts two, three and four.
 
 **Added (PostgreSQL)**
 * **Functions, procedures and triggers** in the browser, with *Show / edit definition* and *Drop*; views too. New objects start from PostgreSQL templates.
@@ -15,13 +15,21 @@ PostgreSQL, parts two and three.
 * **Schemas and Structure pages**: create, rename and drop schemas, and copy, empty, drop, rename, prefix, vacuum and analyze tables, each previewed first. The Home page works too.
 * **Faster paging**: a table with a primary key of integers, text, dates or UUIDs is paged by key position, so a page far into a very large table is as fast as the first.
 * **SQL editor**: PostgreSQL colouring and keywords, and **Format** works.
+* **Profile**: the time of each step of a SELECT on its own, with the blocks and rows it went through.
+* **Mistakes are underlined** as you type. The server parses each statement without running it, so syntax and names are checked by PostgreSQL itself.
+* **Data search**, the **ER diagram** and the **query builder** work on a schema.
+* **Compare schemas** and **compare data**, between two schemas or two PostgreSQL servers. The changes run in one transaction.
+* **Copy a schema** to another connection or under another name, with everything in it, in one transaction. A schema that is not empty is never replaced.
+* **Scheduled imports** of CSV, JSON and `.sql` files.
 
 **Changed**
 * Bulk operations on PostgreSQL (drop, empty, copy, rename) run in one transaction.
 
 **Known limits (PostgreSQL)**
 * The designer cannot move columns, or change the expression of an existing generated column (PostgreSQL cannot).
-* Not available: Profile, error underlining, data search, diagrams, query builder, schema and data compare, copying a database, scheduled imports, and the error and slow logs.
+* Schema compare looks at tables: types, check constraints, special indexes, views, functions and triggers are left alone, and the page names the ones it met.
+* A comparison or a copy needs PostgreSQL on both sides.
+* Not available: the error and slow logs (use the server's own log files).
 
 ## 0.12.0 (2026-11-28)
 

@@ -140,17 +140,17 @@ export default function SchedulesDialog(props: { connectionId: number; connectio
               <>
                 <label>File to import
                   <span className="sched-dirpick"><input value={edit.source} aria-label="File to import" onChange={(e) => setEdit({ ...edit, source: e.target.value })} placeholder="/Users/you/Incoming/orders.csv" spellCheck={false} /><button type="button" onClick={chooseFile}>Choose…</button></span></label>
-                <label>Into database
+                <label>{props.postgres ? "Into schema" : "Into database"}
                   <select value={edit.databases[0] ?? ""} aria-label="Into database" onChange={(e) => setEdit({ ...edit, databases: e.target.value ? [e.target.value] : [] })}>
                     <option value="">(choose)</option>{props.databases.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
                 {isScript(edit.source) ? (
-                  <p className="banner warn">The statements of this script run as they are, every time, and stop at the first error. What ran before the error is not undone.</p>
+                  <p className="banner warn">{props.postgres ? "The statements of this script (.sql) run as they are, every time, with psql and in one transaction: an error undoes all of them." : "The statements of this script run as they are, every time, and stop at the first error. What ran before the error is not undone."}</p>
                 ) : (
                   <>
                     <label>Table<input value={edit.table} aria-label="Table" onChange={(e) => setEdit({ ...edit, table: e.target.value })} placeholder="orders" spellCheck={false} /></label>
                     <p className="dim small">The file's first row (or the JSON keys) names the columns. A bad row stops the import and nothing is changed.</p>
                     <label>When a row's key already exists
-                      <select value={edit.mode} aria-label="Existing rows" onChange={(e) => setEdit({ ...edit, mode: e.target.value as ImportMode })}>{MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+                      <select value={edit.mode} aria-label="Existing rows" onChange={(e) => setEdit({ ...edit, mode: e.target.value as ImportMode })}>{MODES.filter(([v]) => !props.postgres || v !== "replace").map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
                     <label className="check"><input type="checkbox" checked={edit.replace_all} onChange={(e) => setEdit({ ...edit, replace_all: e.target.checked })} /> Replace the table's rows with the file's (deletes the rows that are there)</label>
                   </>
                 )}
@@ -158,7 +158,7 @@ export default function SchedulesDialog(props: { connectionId: number; connectio
               </>
             ) : (
               <>
-                <label>Run in database
+                <label>{props.postgres ? "Run in schema" : "Run in database"}
                   <select value={edit.databases[0] ?? ""} aria-label="Run in database" onChange={(e) => setEdit({ ...edit, databases: e.target.value ? [e.target.value] : [] })}>
                     <option value="">(choose)</option>{props.databases.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
                 <label>The SELECT to export

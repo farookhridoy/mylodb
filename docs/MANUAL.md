@@ -68,7 +68,13 @@ Choose **Database type → PostgreSQL**, or paste a `postgresql://` URL. A conne
 * **Roles** (Users): attributes, membership and the privileges a role holds on the database, schemas and tables, with the SQL shown before it runs, all in one transaction. A new password is not shown in the preview.
 * **Schemas** and **Structure** pages: create, rename and drop schemas (dropping uses `CASCADE`, as the preview shows), and per table: copy, empty (`TRUNCATE … RESTART IDENTITY`), drop, rename, prefix, vacuum and analyze.
 * The grid pages by **key position** when the table has a primary key of integers, text, dates or UUIDs and no sort is chosen, so a page far into a very large table is as fast as the first. The editor colours and formats SQL the PostgreSQL way.
-* Not there yet: Profile, error underlining, data search, diagrams, query builder, schema and data compare, copying a database, scheduled imports, and the error and slow logs (use the server's own log files).
+* **Profile** runs a SELECT and lists the time of each step on its own, with the blocks and rows it went through. The numbers come from `EXPLAIN ANALYZE`, so the time to send the rows to MyLoDB is not in them.
+* **Mistakes are underlined** as you type: the server parses each statement and nothing runs. Names a script makes itself (after `CREATE`, `SET` and the like) are not checked.
+* **Search data**, **ER diagram** and **Query builder** are in the schema's right-click menu. *Contains* ignores case.
+* **Compare schemas** makes the tables of one schema match another, on the same or another PostgreSQL server, in one transaction. Types, check constraints, partitions, special indexes, views, functions and triggers are not compared; the page lists the ones it met. **Compare data** does the same for the rows of two tables, and afterwards the numbering of new rows goes on after the highest number.
+* **Copy this schema** copies everything in a schema to another connection or another name with `pg_dump` and `psql`, all or nothing. The target must be new or empty. Owners and privileges are not copied, extensions the tables need must already be there, and a function that names the old schema in its text still uses it (you are told which).
+* **Scheduled imports** load CSV and JSON files into a table, or run a `.sql` script with `psql` in one transaction.
+* Not there: the error and slow logs (use the server's own log files).
 
 ### SQLite files
 

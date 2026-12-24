@@ -6,6 +6,10 @@ pub trait Dialect: Send + Sync {
     fn quote_string(&self, s: &str) -> String;
     /// The clause that returns `limit` rows starting at `offset` (`LIMIT 10 OFFSET 20`).
     fn limit_offset(&self, limit: u64, offset: u64) -> String;
+    /// `column` matches a `LIKE` pattern (already quoted) without regard to case, whatever the column's type.
+    fn like(&self, column: &str, pattern: &str) -> String {
+        format!("{column} LIKE {pattern}")
+    }
 }
 
 /// MySQL and MariaDB.
@@ -69,6 +73,11 @@ impl Dialect for Postgres {
     /// NUL cannot be stored in a PostgreSQL string at all, so it is dropped.
     fn quote_string(&self, s: &str) -> String {
         format!("'{}'", s.replace('\0', "").replace('\'', "''"))
+    }
+
+    /// `LIKE` minds the case here, and works on text only.
+    fn like(&self, column: &str, pattern: &str) -> String {
+        format!("{column}::text ILIKE {pattern}")
     }
 
     fn limit_offset(&self, limit: u64, offset: u64) -> String {

@@ -59,6 +59,9 @@ pub struct RestoreOptions {
     pub single_transaction: bool,
     #[serde(default)]
     pub no_owner: bool,
+    /// Scripts only: the schema that names without one belong to.
+    #[serde(default)]
+    pub schema: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -328,12 +331,27 @@ pub async fn restore(b: &PgBackend, source: &Path, options: &RestoreOptions, can
         if options.single_transaction {
             c.arg("--single-transaction");
         }
+        if let Some(s) = options.schema.as_deref().filter(|s| !s.is_empty()) {
+            c.arg("--command").arg(format!("SET search_path TO {}, public", pattern(s)));
+        }
         c.arg("--file").arg(source);
         (c, format!("psql {major}"))
     };
     connect_env(&mut command, b.config());
     let warnings = run(command, cancel, line).await?;
     Ok(RestoreResult { elapsed_ms: started.elapsed().as_millis() as u64, tool, warnings })
+}
+
+/// Run scripts one after another with `psql`, in one transaction for all of them. Returns the server's warnings.
+pub(crate) async fn run_scripts(b: &PgBackend, scripts: &[&Path], cancel: &AtomicBool, line: &mut (dyn FnMut(&str) + Send)) -> Result<Vec<String>> {
+    let (dir, _) = find(server_major(b).await?).await?;
+    let mut c = quiet(Command::new(executable(&dir, "psql")));
+    c.args(["--no-psqlrc", "--no-password", "--quiet", "--set=ON_ERROR_STOP=1", "--single-transaction"]);
+    for s in scripts {
+        c.arg("--file").arg(s);
+    }
+    connect_env(&mut c, b.config());
+    run(c, cancel, line).await
 }
 
 #[cfg(test)]

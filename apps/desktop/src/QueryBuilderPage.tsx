@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import Select from "./Select";
-import { api, builderApi, describeError, type BuilderOp, type ColumnDetail, type ForeignKeyInfo, type QuerySpec } from "./api";
+import { api, builderApi, erApi, describeError, type BuilderOp, type ColumnDetail, type ForeignKeyInfo, type QuerySpec } from "./api";
 
 interface JoinState { kind: "inner" | "left"; table: string; alias: string; on: { left: string; leftCol: string; rightCol: string }[] }
 interface Pick { alias: string; column: string; agg: string; name: string }
@@ -12,6 +12,7 @@ const OPS: { op: BuilderOp; label: string; arity: 0 | 1 | 2 }[] = [
   { op: "contains", label: "contains", arity: 1 }, { op: "starts_with", label: "starts with", arity: 1 }, { op: "ends_with", label: "ends with", arity: 1 },
   { op: "in", label: "in (a, b, …)", arity: 1 }, { op: "between", label: "between", arity: 2 }, { op: "is_null", label: "is NULL", arity: 0 }, { op: "not_null", label: "is not NULL", arity: 0 },
 ];
+const NUMERIC_PG = /^(smallint|integer|bigint|numeric|real|double)/i;
 const NUMERIC = /int|decimal|numeric|float|double|real|bit|year/i;
 
 /** Pick a short, unique alias for a table: its initials, then a number. */
@@ -26,7 +27,7 @@ const aliasFor = (table: string, taken: string[]) => {
  * Visual query builder: choose tables, join them, pick columns, add conditions, and read the SQL it makes. The statement is built by the
  * backend (`myq_schema::builder`, with the connection's quoting); "Open in editor" puts it in a query tab, "Run" also runs it.
  */
-export default function QueryBuilderPage(props: { connectionId: number; database: string; tables: string[]; onUse(sql: string, run: boolean): void }) {
+export default function QueryBuilderPage(props: { postgres?: boolean; connectionId: number; database: string; tables: string[]; onUse(sql: string, run: boolean): void }) {
   const [base, setBase] = useState<string>("");
   const [joins, setJoins] = useState<JoinState[]>([]);
   const [picks, setPicks] = useState<Pick[]>([]);
@@ -45,9 +46,19 @@ export default function QueryBuilderPage(props: { connectionId: number; database
   const need = (table: string) => {
     if (cols[table]) return;
     api.columnDetails(props.connectionId, props.database, table).then((c) => setCols((m) => ({ ...m, [table]: c }))).catch(() => setCols((m) => ({ ...m, [table]: [] })));
+    if (props.postgres) return;
     api.tableOverview(props.connectionId, props.database, table).then((o) => setFks((m) => ({ ...m, [table]: { outgoing: o.outgoing, incoming: o.incoming } }))).catch(() => {});
   };
   useEffect(() => { members.forEach((m) => need(m.table)); }, [members]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // PostgreSQL: the keys of the whole schema come in one read
+  useEffect(() => {
+    if (!props.postgres) return;
+    erApi.model(props.connectionId, props.database).then((m) => {
+      const keys = m.relations.map((r): ForeignKeyInfo => ({ ...r, schema: props.database }));
+      setFks(Object.fromEntries(m.tables.map((t) => [t.name, { outgoing: keys.filter((k) => k.table === t.name), incoming: keys.filter((k) => k.ref_table === t.name && k.ref_schema === props.database) }])));
+    }).catch(() => {});
+  }, [props.postgres, props.connectionId, props.database]);
 
   const chooseBase = (t: string) => { setBase(t); setJoins([]); setPicks([]); setFilters([]); setOrder([]); };
 
@@ -77,7 +88,7 @@ export default function QueryBuilderPage(props: { connectionId: number; database
       distinct,
       filters: filters.map((f) => {
         const info = OPS.find((o) => o.op === f.op)!;
-        return { alias: f.alias, column: f.column, op: f.op, values: info.arity === 0 ? [] : info.arity === 2 ? [f.v1, f.v2] : [f.v1], numeric: NUMERIC.test(colType(f.alias, f.column)) };
+        return { alias: f.alias, column: f.column, op: f.op, values: info.arity === 0 ? [] : info.arity === 2 ? [f.v1, f.v2] : [f.v1], numeric: (props.postgres ? NUMERIC_PG : NUMERIC).test(colType(f.alias, f.column)) };
       }),
       order: order.map((o) => ({ alias: o.alias, column: o.column, desc: o.desc })),
       limit: /^\d+$/.test(limit.trim()) ? Number(limit) : null,

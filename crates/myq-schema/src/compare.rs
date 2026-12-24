@@ -71,36 +71,72 @@ fn as_edit_of(source: &TableDef, target: &TableDef, source_db: &str) -> TableDef
     t
 }
 
-/// A new table, created without its foreign keys (they may point at tables created later); the keys come back as `deferred`.
-fn as_new(source: &TableDef, source_db: &str, target_db: &str) -> Result<(String, Vec<String>), String> {
-    let mut bare = source.clone();
-    for c in &mut bare.columns {
-        c.original_name = None;
+/// How an engine writes the statements a comparison needs, for the target database.
+pub trait TableSql {
+    /// The table without its foreign keys (they may point at tables created later).
+    fn create(&self, table: &TableDef) -> Result<Vec<String>, String>;
+    fn add_foreign_key(&self, table: &str, key: &ForeignKeyDef) -> String;
+    fn alter(&self, current: &TableDef, wanted: &TableDef) -> Result<Vec<String>, String>;
+    fn drop(&self, table: &str) -> String;
+}
+
+/// MySQL and MariaDB: the statements for a database of this name.
+struct MySqlTables<'a>(&'a str);
+
+impl TableSql for MySqlTables<'_> {
+    fn create(&self, table: &TableDef) -> Result<Vec<String>, String> {
+        create_table_sql(Some(self.0), table).map(|s| vec![s]).map_err(|e| e.0.join("; "))
     }
-    let fks: Vec<ForeignKeyDef> = bare.foreign_keys.iter().map(|f| own_schema(f, source_db)).collect();
-    bare.foreign_keys.clear();
-    let create = create_table_sql(Some(target_db), &bare).map_err(|e| format!("table `{}`: {}", source.name, e.0.join("; ")))?;
-    let deferred = fks
-        .iter()
-        .map(|f| format!("ALTER TABLE {}.{} ADD {}", crate::ddl::q(target_db), crate::ddl::q(&source.name), f.constraint_sql(Some(target_db))))
-        .collect();
-    Ok((create, deferred))
+
+    fn add_foreign_key(&self, table: &str, key: &ForeignKeyDef) -> String {
+        format!("ALTER TABLE {}.{} ADD {}", crate::ddl::q(self.0), crate::ddl::q(table), key.constraint_sql(Some(self.0)))
+    }
+
+    fn alter(&self, current: &TableDef, wanted: &TableDef) -> Result<Vec<String>, String> {
+        alter_table_sql(Some(self.0), current, wanted).map_err(|e| e.0.join("; "))
+    }
+
+    fn drop(&self, table: &str) -> String {
+        drop_table_sql(self.0, table)
+    }
+}
+
+/// The tables to drop, those that reference another one before it (a table that is referenced cannot be dropped).
+fn drop_order<'a>(mut left: Vec<&'a TableDef>, db: &str) -> Vec<&'a TableDef> {
+    left.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let free = |t: &TableDef| !left.iter().any(|o| o.name != t.name && o.foreign_keys.iter().any(|f| f.ref_table == t.name && f.ref_schema.as_deref().is_none_or(|s| s == db)));
+        // tables that reference each other have no order that works
+        let at = left.iter().position(|t| free(t)).unwrap_or(0);
+        out.push(left.remove(at));
+    }
+    out
 }
 
 /// What has to change in `target` (tables as read from `target_db`) to match `source` (tables as read from `source_db`).
 /// Views, routines, triggers and events are not compared.
 pub fn compare(source: &[TableDef], source_db: &str, target: &[TableDef], target_db: &str) -> Result<SchemaDiff, String> {
+    compare_with(source, source_db, target, target_db, &MySqlTables(target_db))
+}
+
+pub fn compare_with(source: &[TableDef], source_db: &str, target: &[TableDef], target_db: &str, sql: &dyn TableSql) -> Result<SchemaDiff, String> {
     let mut changes = Vec::new();
     let mut identical = 0;
     for s in source {
+        let named = |e: String| format!("table `{}`: {e}", s.name);
         match target.iter().find(|t| t.name == s.name) {
             None => {
-                let (create, deferred) = as_new(s, source_db, target_db)?;
-                changes.push(TableChange { table: s.name.clone(), kind: ChangeKind::Added, statements: vec![create], deferred, destructive: false });
+                let mut bare = s.clone();
+                for c in &mut bare.columns {
+                    c.original_name = None;
+                }
+                let keys = std::mem::take(&mut bare.foreign_keys);
+                let deferred = keys.iter().map(|f| sql.add_foreign_key(&s.name, &own_schema(f, source_db))).collect();
+                changes.push(TableChange { table: s.name.clone(), kind: ChangeKind::Added, statements: sql.create(&bare).map_err(named)?, deferred, destructive: false });
             }
             Some(t) => {
-                let edit = as_edit_of(s, t, source_db);
-                let statements = alter_table_sql(Some(target_db), t, &edit).map_err(|e| format!("table `{}`: {}", s.name, e.0.join("; ")))?;
+                let statements = sql.alter(t, &as_edit_of(s, t, source_db)).map_err(named)?;
                 if statements.is_empty() {
                     identical += 1;
                 } else {
@@ -109,10 +145,11 @@ pub fn compare(source: &[TableDef], source_db: &str, target: &[TableDef], target
             }
         }
     }
-    for t in target.iter().filter(|t| !source.iter().any(|s| s.name == t.name)) {
-        changes.push(TableChange { table: t.name.clone(), kind: ChangeKind::Removed, statements: vec![drop_table_sql(target_db, &t.name)], deferred: vec![], destructive: true });
-    }
     changes.sort_by(|a, b| a.table.cmp(&b.table));
+    let gone = target.iter().filter(|t| !source.iter().any(|s| s.name == t.name)).collect();
+    for t in drop_order(gone, target_db) {
+        changes.push(TableChange { table: t.name.clone(), kind: ChangeKind::Removed, statements: vec![sql.drop(&t.name)], deferred: vec![], destructive: true });
+    }
     Ok(SchemaDiff { changes, identical })
 }
 
@@ -194,5 +231,16 @@ mod tests {
         let last_create = script.iter().rposition(|s| s.starts_with("CREATE TABLE")).unwrap();
         let fk = script.iter().position(|s| s.contains("FOREIGN KEY")).unwrap();
         assert!(fk > last_create, "keys come after every create");
+    }
+
+    #[test]
+    fn a_table_that_references_another_is_dropped_before_it() {
+        let mut child = table("z_items", vec![col("id", "int", None, false)]);
+        let mut middle = table("m_orders", vec![col("id", "int", None, false)]);
+        let key = |to: &str| ForeignKeyDef { name: format!("fk_{to}"), original_name: None, columns: vec!["id".into()], ref_schema: None, ref_table: to.into(), ref_columns: vec!["id".into()], on_delete: RefAction::Cascade, on_update: RefAction::Restrict };
+        child.foreign_keys.push(key("m_orders"));
+        middle.foreign_keys.push(key("a_users"));
+        let d = compare(&[], "a", &[table("a_users", vec![col("id", "int", None, false)]), middle, child], "b").unwrap();
+        assert_eq!(d.changes.iter().map(|c| c.table.as_str()).collect::<Vec<_>>(), ["z_items", "m_orders", "a_users"]);
     }
 }

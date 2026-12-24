@@ -3,24 +3,38 @@
 
 mod admin;
 mod backend;
+mod check;
+mod compare;
+mod copy;
 mod designer;
 mod dump;
+mod er;
 mod explain;
 mod objects;
 pub mod plan;
+mod profile;
 mod edit;
 mod export;
 mod grid;
 mod import;
 mod roles;
+mod search;
 mod split;
+mod sync;
 mod tls;
 
 pub use admin::{kill, maintain, process_list, schema_sizes, server_home, server_info, set_setting, settings, status, top_statements, Home};
 pub use backend::{probe, CancelToken, PgBackend, Probe, MAX_ROWS};
+pub use check::diagnose;
+pub use compare::compare_schemas;
+pub use copy::{copy_schema, CopiedSchema};
 pub use designer::{apply_ddl, ddl_statements, read_table_def};
 pub use dump::{dump, is_archive, restore, DumpContent, DumpFormat, DumpOptions, DumpResult, RestoreOptions, RestoreResult};
+pub use er::er_model;
 pub use explain::explain;
+pub use profile::profile;
+pub use search::search_schema;
+pub use sync::{apply_sync, continue_numbering, primary_key, read_table};
 pub use objects::{drop_object_sql, object_script};
 pub use edit::{apply_changes, preview_changes};
 pub use export::{export_query, export_table};

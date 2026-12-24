@@ -3082,6 +3082,7 @@ dependencies = [
  "myq-driver",
  "myq-profile",
  "myq-schema",
+ "myq-sql",
  "myq-transfer",
  "rustls",
  "rustls-pemfile",

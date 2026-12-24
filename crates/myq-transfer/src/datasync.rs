@@ -3,7 +3,7 @@
 //! applying go through a connection.
 
 use crate::{Error, Result};
-use myq_core::q;
+use myq_core::{q, Dialect, MySql};
 use myq_driver::mysql_async::prelude::Queryable;
 use myq_driver::{is_binary, is_numeric, row_cells, Conn};
 use serde::Serialize;
@@ -55,13 +55,35 @@ fn pos(cols: &[Col], name: &str) -> Option<usize> {
     cols.iter().position(|c| c.name.eq_ignore_ascii_case(name))
 }
 
+/// A decimal number without the zeros and the sign that do not change it, digit by digit: as floating point numbers, large integers
+/// that differ would look equal.
+fn plain_number(s: &str) -> Option<String> {
+    let s = s.trim();
+    let (negative, digits) = match s.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty() && part.is_empty() || !whole.chars().chain(part.chars()).all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (whole, part) = (whole.trim_start_matches('0'), part.trim_end_matches('0'));
+    let zero = whole.is_empty() && part.is_empty();
+    Some(format!("{}{whole}.{part}", if negative && !zero { "-" } else { "" }))
+}
+
 /// Two cells are the same when their text is, or when both are numbers of equal value (`1` and `1.00`).
 fn same_cell(a: &Option<String>, b: &Option<String>, numeric: bool) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(x), Some(y)) => {
             x == y
-                || (numeric && matches!((x.trim().parse::<f64>(), y.trim().parse::<f64>()), (Ok(p), Ok(q)) if p == q))
+                || (numeric
+                    && match (plain_number(x), plain_number(y)) {
+                        (Some(p), Some(q)) => p == q,
+                        // written with an exponent: a floating point column
+                        _ => matches!((x.trim().parse::<f64>(), y.trim().parse::<f64>()), (Ok(p), Ok(q)) if p == q),
+                    })
         }
         _ => false,
     }
@@ -144,22 +166,32 @@ pub struct SyncOptions {
     pub delete_extra: bool,
     /// Rows per INSERT statement.
     pub batch: usize,
+    /// PostgreSQL: every value is written in quotes, which gives it the type of its column (a bare `1.1` would be `numeric` and not equal
+    /// a `real` 1.1), and rows keep the source's identity values.
+    pub postgres: bool,
 }
 
 impl Default for SyncOptions {
     fn default() -> Self {
-        SyncOptions { delete_extra: false, batch: 200 }
+        SyncOptions { delete_extra: false, batch: 200, postgres: false }
     }
 }
 
 /// The statements that turn the target into the source: INSERT the missing rows, UPDATE the changed columns, DELETE the extra rows
-/// (only when asked). `target` is `` `db`.`table` ``, already quoted.
+/// (only when asked). `target` is the table's full name, already quoted.
 pub fn sync_statements(d: &Diff, target: &str, opts: SyncOptions) -> Vec<String> {
     let mut out = Vec::new();
+    let dialect: &dyn Dialect = if opts.postgres { &myq_core::Postgres } else { &MySql };
+    let q = |s: &str| dialect.quote_ident(s);
+    let literal = |v: &Option<String>, col: &Col| match v {
+        Some(s) if opts.postgres => dialect.quote_string(s),
+        _ => literal(v, col),
+    };
+    let overriding = if opts.postgres { " OVERRIDING SYSTEM VALUE" } else { "" };
     let cols_sql = d.columns.iter().map(|c| q(&c.name)).collect::<Vec<_>>().join(", ");
     let row_sql = |r: &Cells| format!("({})", r.iter().zip(&d.columns).map(|(v, c)| literal(v, c)).collect::<Vec<_>>().join(", "));
     for chunk in d.only_source.chunks(opts.batch.max(1)) {
-        out.push(format!("INSERT INTO {target} ({cols_sql}) VALUES\n  {}", chunk.iter().map(row_sql).collect::<Vec<_>>().join(",\n  ")));
+        out.push(format!("INSERT INTO {target} ({cols_sql}){overriding} VALUES\n  {}", chunk.iter().map(row_sql).collect::<Vec<_>>().join(",\n  ")));
     }
     let key_at: Vec<usize> = d.key.iter().filter_map(|k| pos(&d.columns, k)).collect();
     let where_of = |row: &Cells| key_at.iter().map(|k| match &row[*k] { None => format!("{} IS NULL", q(&d.columns[*k].name)), v => format!("{} = {}", q(&d.columns[*k].name), literal(v, &d.columns[*k])) }).collect::<Vec<_>>().join(" AND ");
@@ -330,5 +362,23 @@ mod tests {
         let d = diff(&s, &t, &key(&["k"])).unwrap();
         assert_eq!(d.changed.len(), 1);
         assert_eq!(sync_statements(&d, "`t`", SyncOptions::default())[0], "UPDATE `t` SET `v` = 'new' WHERE `k` IS NULL");
+    }
+
+    #[test]
+    fn large_numbers_are_compared_digit_by_digit() {
+        let same = |a: &str, b: &str| same_cell(&Some(a.into()), &Some(b.into()), true);
+        assert!(!same("9007199254740993", "9007199254740992"), "equal as floating point numbers");
+        assert!(same("1", "1.00") && same("-0", "0.0") && same("007.50", "7.5") && same("1e3", "1000"));
+        assert!(!same("1", "-1") && !same("0.1", "0.10000000000000000001"));
+    }
+
+    #[test]
+    fn postgres_statements_quote_every_value() {
+        let (s, t) = pair();
+        let d = diff(&s, &t, &key(&["id"])).unwrap();
+        let sql = sync_statements(&d, "\"b\".\"orders\"", SyncOptions { delete_extra: true, postgres: true, ..Default::default() });
+        assert!(sql[0].starts_with("INSERT INTO \"b\".\"orders\" (\"id\", \"name\", \"total\") OVERRIDING SYSTEM VALUE VALUES") && sql[0].contains("('4', 'O''Neil', '7')"), "{}", sql[0]);
+        assert!(sql.contains(&"UPDATE \"b\".\"orders\" SET \"total\" = NULL WHERE \"id\" = '3'".to_string()), "{sql:?}");
+        assert_eq!(sql.last().unwrap(), "DELETE FROM \"b\".\"orders\" WHERE \"id\" = '5'");
     }
 }

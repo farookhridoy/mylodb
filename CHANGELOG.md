@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+**Fixed**
+* SSL mode *Verify CA* (MySQL and MariaDB) now ignores the host name as it says, so it connects to a server whose certificate was signed by your authority but does not name the host, such as the certificate MySQL generates for itself. The authority is still checked. This closes the known issue of 0.12.0.
+* Data compare took two very large whole numbers (over 15 digits) for equal when only their last digits differed, and did not sync them. All engines.
+* Schema compare drops a table that references another one before that other table.
+
 PostgreSQL, parts two, three and four.
 
 **Added (PostgreSQL)**

@@ -53,7 +53,7 @@ From the release after 0.13.0, for 64-bit Intel and AMD. The [Releases page](htt
 * **Fedora:** `sudo dnf install ./MyLoDB-<version>-1.x86_64.rpm`
 * **Anything else with glibc 2.35 or later:** the AppImage. `chmod +x MyLoDB_<version>_amd64.AppImage`, then run it. If it says that FUSE is missing, install `libfuse2` (or `fuse2`).
 
-Each file has a `.sha256` file next to it: `sha256sum -c MyLoDB_<version>_amd64.deb.sha256`. Updates come through **Help → Check for Updates…**; for the `.deb` and `.rpm` the system asks for your password.
+To remove it: `sudo apt remove my-lo-db` or `sudo dnf remove MyLoDB` (your connections stay in `~/.local/share/dev.mylodb.app`). Each file has a `.sha256` file next to it: `sha256sum -c MyLoDB_<version>_amd64.deb.sha256`. Updates come through **Help → Check for Updates…**; for the `.deb` and `.rpm` the system asks for your password.
 
 * **Saved passwords** go in GNOME Keyring or KWallet. If neither is running, MyLoDB says so when you save a password: use **Settings → Security → Saved passwords** to keep them in an encrypted file.
 * **Jobs while MyLoDB is closed** use a systemd timer of your own user, so they need a distribution with systemd, and you must be logged in to the desktop.

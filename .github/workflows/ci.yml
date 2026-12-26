@@ -18,8 +18,8 @@ jobs:
     name: Website check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: node scripts/check-site.mjs
@@ -39,7 +39,7 @@ jobs:
           - { name: "MariaDB 10.11", image: "mariadb:10.11", env: "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1" }
           - { name: "MariaDB 11.4", image: "mariadb:11.4", env: "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Start ${{ matrix.server.name }}
@@ -67,7 +67,7 @@ jobs:
       matrix:
         version: ["13", "16", "18"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Start PostgreSQL ${{ matrix.version }}
@@ -102,8 +102,8 @@ jobs:
       run:
         working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -123,10 +123,10 @@ jobs:
     name: Desktop build check (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
@@ -140,10 +140,10 @@ jobs:
     name: Desktop build check
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci

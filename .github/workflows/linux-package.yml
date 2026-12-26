@@ -1,0 +1,72 @@
+name: Linux packages
+
+# Builds the .deb, .rpm and AppImage, installs and drives them, and keeps them as a download for a week. Too slow for every pull request,
+# so it runs when something it depends on changes, or by hand.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/linux-package.yml
+      - .github/actions/linux-setup/**
+      - scripts/linux-check.sh
+      - apps/desktop/scripts/linux-smoke.mjs
+      - apps/desktop/src-tauri/tauri*.json
+      - apps/desktop/src-tauri/Cargo.toml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Build and try the packages
+    # the oldest Ubuntu with WebKitGTK 4.1: a program built here also runs on newer systems, not the other way round
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup
+        with: { test: "true" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      # no update packages here: signing them needs the release key
+      - run: npx tauri build --bundles deb,rpm,appimage --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        working-directory: apps/desktop
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp target/release/bundle/{deb/*.deb,rpm/*.rpm,appimage/*.AppImage} out/
+          ls -l out; dpkg-deb -I out/*.deb; dpkg-deb -c out/*.deb; rpm -qp --requires out/*.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: out
+          retention-days: 7
+      - name: Install the .deb and drive it
+        run: |
+          sudo apt-get install -y -q ./out/*.deb
+          scripts/linux-check.sh "$(command -v mylodb-desktop)" shots/deb
+      - name: Drive the AppImage
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get install -y -q libfuse2
+          scripts/linux-check.sh out/*.AppImage shots/appimage
+      - name: The .rpm installs on Fedora with every library it needs
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm -v "$PWD/out:/out:ro" fedora:latest bash -c 'dnf install -y -q /out/*.rpm && ! ldd "$(command -v mylodb-desktop)" | grep "not found"'
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-screenshots
+          path: shots
+          retention-days: 7

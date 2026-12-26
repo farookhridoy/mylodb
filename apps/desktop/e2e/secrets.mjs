@@ -8,6 +8,7 @@ const page = await (await browser.newContext({ viewport: { width: 1400, height: 
 const errors = [];
 page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
 // start with the passwords already in the encrypted file and locked, as after a restart
+await page.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => localStorage.getItem("os") ?? "MacIntel" }));
 await page.addInitScript({ content: "window.__vault = { mode: 'file', unlocked: false, pw: 'correct horse' };\n" + fs.readFileSync(new URL("./mock.js", import.meta.url), "utf8") });
 await page.goto(process.env.APP_URL || "http://localhost:1420/");
 let step = 0;
@@ -95,6 +96,25 @@ await page.keyboard.press("Escape");
 await page.waitForSelector(".unlock-dialog", { state: "detached" });
 assert.equal(await page.evaluate(() => window.__vault.unlocked), false);
 ok("Esc dismisses the window and leaves the file locked");
+
+// on Windows and Linux the page names that system's password store, not the Keychain
+for (const [platform, name] of [["Win32", /in the Windows Credential Manager/], ["Linux x86_64", /in the system's password store \(GNOME Keyring or KWallet\)/]]) {
+  await page.evaluate((p) => localStorage.setItem("os", p), platform);
+  await page.reload();
+  await page.waitForSelector(".unlock-dialog");
+  await page.fill(".unlock-dialog input[type=password]", "correct horse");
+  await page.click(".unlock-dialog .primary");
+  await page.waitForSelector(".unlock-dialog", { state: "detached" });
+  await page.evaluate(() => window.__emit("menu-action", "preferences"));
+  await page.click(".prefs-item:has-text('Saved passwords')");
+  await page.click(".security-page button:has-text('Move passwords back')");
+  await page.click(".security-page .banner button.primary");
+  await page.waitForSelector(".security-page .banner:has-text('back into the')");
+  const text = await page.locator(".security-page").innerText();
+  assert.match(text, name);
+  assert.doesNotMatch(text, /Keychain|macOS|Apple/);
+}
+ok("Windows and Linux see the name of their own password store");
 
 assert.deepEqual(errors, [], errors.join("\n"));
 console.log("ALL SAVED-PASSWORD UI CHECKS PASSED");

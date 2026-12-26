@@ -2908,6 +2908,9 @@ async fn write_text_file(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Quit on Linux, where the menu has no such item of its own.
+const QUIT: &str = "quit";
+
 /// The native menu bar. Every custom item just tells the window what was chosen (`menu-action` with the item id): what it does
 /// depends on the open connection and tabs, which only the UI knows. Shortcuts are handled by the window itself (so they are not
 /// registered here twice). Standard Edit items use the system's own handlers.
@@ -2924,19 +2927,19 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         match accel { Some(a) => b.accelerator(a).build(app), None => b.build(app) }
     };
     let with_icon = |id: &str, label: &str, icon: tauri::image::Image<'_>| tauri::menu::IconMenuItemBuilder::with_id(id, label).icon(icon).build(app);
+    // GTK (Linux) has none of the system's own items (hide, quit, undo, copy, minimize…): they would be missing or do nothing, so the
+    // menus leave them out there. Copy and paste work with the keyboard and the right-click menu, the window's own buttons do the rest.
+    let linux = cfg!(target_os = "linux");
     let app_menu = SubmenuBuilder::new(app, "MyLoDB")
         .item(&with_icon("about", "About MyLoDB", icon!("info"))?)
         .separator()
         .item(&with_icon("preferences", "Settings…", icon!("settings"))?)
-        .separator()
-        .services()
-        .separator()
-        .hide()
-        .hide_others()
-        .show_all()
-        .separator()
-        .quit()
-        .build()?;
+        .separator();
+    let app_menu = if linux {
+        app_menu.item(&item(QUIT, "Quit MyLoDB", None)?).build()?
+    } else {
+        app_menu.services().separator().hide().hide_others().show_all().separator().quit().build()?
+    };
     let file = SubmenuBuilder::new(app, "File")
         .item(&with_icon("new_query", "New SQL Script", icon!("terminal"))?)
         .item(&with_icon("open_file", "Open SQL File…", icon!("folder"))?)
@@ -2956,17 +2959,19 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .separator()
         .item(&with_icon("run_file", "Run SQL File…", icon!("play"))?)
         .build()?;
-    let edit = SubmenuBuilder::new(app, "Edit")
-        .item(&PredefinedMenuItem::undo(app, None)?)
-        .item(&PredefinedMenuItem::redo(app, None)?)
-        .separator()
-        .item(&PredefinedMenuItem::cut(app, None)?)
-        .item(&PredefinedMenuItem::copy(app, None)?)
-        .item(&PredefinedMenuItem::paste(app, None)?)
-        .item(&PredefinedMenuItem::select_all(app, None)?)
-        .separator()
-        .item(&with_icon("format", "Format SQL", icon!("sql"))?)
-        .build()?;
+    let mut edit = SubmenuBuilder::new(app, "Edit");
+    if !linux {
+        edit = edit
+            .item(&PredefinedMenuItem::undo(app, None)?)
+            .item(&PredefinedMenuItem::redo(app, None)?)
+            .separator()
+            .item(&PredefinedMenuItem::cut(app, None)?)
+            .item(&PredefinedMenuItem::copy(app, None)?)
+            .item(&PredefinedMenuItem::paste(app, None)?)
+            .item(&PredefinedMenuItem::select_all(app, None)?)
+            .separator();
+    }
+    let edit = edit.item(&with_icon("format", "Format SQL", icon!("sql"))?).build()?;
     let search = SubmenuBuilder::new(app, "Search")
         .item(&with_icon("focus_filter", "Search Objects (DB Metadata)", icon!("search"))?)
         .item(&with_icon("search_data", "Search Data in Database…", icon!("search"))?)
@@ -3014,10 +3019,8 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .separator()
         .item(&with_icon("theme_system", "Theme: System", icon!("auto"))?)
         .item(&with_icon("theme_light", "Theme: Light", icon!("sun"))?)
-        .item(&with_icon("theme_dark", "Theme: Dark", icon!("moon"))?)
-        .separator()
-        .fullscreen()
-        .build()?;
+        .item(&with_icon("theme_dark", "Theme: Dark", icon!("moon"))?);
+    let view = if linux { view.build()? } else { view.separator().fullscreen().build()? };
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().close_window().build()?;
     let help = SubmenuBuilder::new(app, "Help")
         .item(&with_icon("manual", "User Manual", icon!("info"))?)
@@ -3027,7 +3030,8 @@ fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
         .item(&item("check_updates", "Check for Updates…", None)?)
         .item(&with_icon("about", "About MyLoDB", icon!("info"))?)
         .build()?;
-    MenuBuilder::new(app).items(&[&app_menu, &file, &edit, &search, &sql_editor, &database, &ask_ai, &view, &window, &help]).build()
+    let menu = MenuBuilder::new(app).items(&[&app_menu, &file, &edit, &search, &sql_editor, &database, &ask_ai, &view]);
+    if linux { menu.item(&help).build() } else { menu.items(&[&window, &help]).build() }
 }
 
 /// The store, the saved passwords and the rest of what every command works with.
@@ -3077,6 +3081,15 @@ pub fn is_background_run() -> bool {
     std::env::args().any(|a| a == background::RUN_ARG)
 }
 
+/// With NVIDIA's own driver, WebKitGTK's fast path often shows an empty window. The slower one always draws. A value the user set wins.
+#[cfg(target_os = "linux")]
+pub fn prepare_linux() {
+    const KEY: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+    if std::env::var_os(KEY).is_none() && std::path::Path::new("/proc/driver/nvidia/version").exists() {
+        std::env::set_var(KEY, "1");
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -3085,6 +3098,11 @@ pub fn run() {
         .menu(build_menu)
         .on_menu_event(|app, event| {
             use tauri::Emitter;
+            if event.id().0 == QUIT {
+                // closing the window (not exiting) goes the same way as its close button
+                if let Some(w) = app.get_webview_window("main") { let _ = w.close(); }
+                return;
+            }
             let _ = app.emit("menu-action", event.id().0.as_str());
         })
         .setup(|app| {

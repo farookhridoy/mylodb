@@ -1,7 +1,7 @@
 # Releasing MyLoDB
 
-A release is a tag. Pushing `v<version>` runs `.github/workflows/release.yml`, which builds Apple Silicon and Intel, signs the update packages,
-attaches the `.dmg` files (with SHA-256 checksums), the update packages and `latest.json` to a GitHub release whose notes are that version's
+A release is a tag. Pushing `v<version>` runs `.github/workflows/release.yml`, which builds Apple Silicon, Intel, Windows and Linux, signs the update packages,
+attaches the installers (with SHA-256 checksums), the update packages and `latest.json` to a GitHub release whose notes are that version's
 section of `CHANGELOG.md`, checks `latest.json`, and publishes the release. Installed copies (0.4.0 and later) then offer the update.
 
 1. Pick the version (semver). Set it in `Cargo.toml` (`[workspace.package]`), `apps/desktop/package.json`, `apps/desktop/package-lock.json` and `apps/desktop/src-tauri/tauri.conf.json`. The About box and manual read it from `package.json`; the workflow refuses a tag that does not match them.
@@ -9,7 +9,7 @@ section of `CHANGELOG.md`, checks `latest.json`, and publishes the release. Inst
 3. Check: `cargo test --workspace` (against a test database, see CLAUDE.md), `npm run e2e` (with `npm run dev` running and `CHROME_PATH` set), `npx tsc --noEmit`.
 4. Regenerate screenshots if the UI changed: `node scripts/screenshots.mjs`.
 5. Merge to `main` through a pull request (`main` is protected).
-6. Tag and push: `git tag -a v<version> -m "MyLoDB <version>"` and `git push origin v<version>`. Watch the **Release** workflow; the two Mac builds run one after the other and the Windows build after them (about 30 minutes; if the Windows build fails the Mac release still publishes, with a warning). A failed run leaves a draft release: fix the cause and run the workflow again from the Actions page with the tag.
+6. Tag and push: `git tag -a v<version> -m "MyLoDB <version>"` and `git push origin v<version>`. Watch the **Release** workflow; the two Mac builds run one after the other then Windows, then Linux (about 45 minutes; if the Windows or Linux build fails the Mac release still publishes, with a warning). A failed run leaves a draft release: fix the cause and run the workflow again from the Actions page with the tag.
 7. Run `scripts/after-release.sh` (updates the Homebrew tap to the new version and checksums, then commit the changed `packaging/homebrew/mylodb.rb`). The website, README and changelog are part of the version bump itself.
 8. Install the published release once from the `.dmg` and, from the previous version, try **Help → Check for Updates…**.
 

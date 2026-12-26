@@ -57,7 +57,7 @@ export const describeError = (e: unknown): string => {
 };
 
 export interface SecretsStatus { mode: "keychain" | "file"; unlocked: boolean }
-/** Where saved passwords are kept: the macOS Keychain, or an encrypted file behind a master password. */
+/** Where saved passwords are kept: the system's password store ("keychain"), or an encrypted file behind a master password. */
 export const secretsApi = {
   status: () => invoke<SecretsStatus>("secrets_status"),
   unlock: (password: string) => invoke<SecretsStatus>("secrets_unlock", { password }),

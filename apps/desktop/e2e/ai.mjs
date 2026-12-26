@@ -22,6 +22,7 @@ await page.waitForSelector(".cm-content");
 await clear();
 await page.keyboard.type("SELECT * FROM ord");
 await page.waitForSelector(".cm-tooltip-autocomplete li");
+await page.waitForTimeout(150); // the editor ignores a pick in the first 75 ms after the list opens
 await page.keyboard.press("Tab");
 assert.match(await doc(), /FROM orders/);
 assert.equal(await page.evaluate(() => !!document.activeElement.closest(".cm-editor")), true, "focus stays in the editor");

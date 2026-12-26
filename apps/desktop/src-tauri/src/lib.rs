@@ -405,6 +405,10 @@ struct IndexAdvice {
 /// indexes the server reports as unused. Nothing is changed.
 #[tauri::command]
 async fn index_advice(state: tauri::State<'_, AppState>, id: i64, db: String) -> Result<IndexAdvice, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        let a = myq_postgres::index_advice(&pg, &db).await.map_err(err)?;
+        return Ok(IndexAdvice { findings: a.findings, unused: a.unused, unused_note: a.unused_note, tables: a.tables });
+    }
     let (defs, _) = read_defs(&state, id, &db).await?;
     let findings = myq_schema::advisor::analyze(&db, &defs);
     let mut c = conn_for(&state, id).await?;
@@ -725,7 +729,8 @@ struct Review {
 async fn review_sql(state: tauri::State<'_, AppState>, id: i64, database: Option<String>, sql: String) -> Result<Review, String> {
     let (pool, safety) = state.sessions.lock().unwrap().get(&id).map(|s| (s.pool.clone(), s.safety)).ok_or("not connected")?;
     // each engine has its own quotes and comments: read the wrong way, a script can hide a DELETE
-    let risks = if pg_of(&state, id).is_some() { myq_postgres::review(&sql) } else { myq_sql::review(&sql) };
+    let pg = pg_of(&state, id);
+    let risks = if pg.is_some() { myq_postgres::review(&sql) } else { myq_sql::review(&sql) };
     let mut items = Vec::new();
     // a SQLite session has no pool: the review still lists the risks, without a row estimate
     let mut conn = match (&pool, risks.is_empty()) {
@@ -734,7 +739,9 @@ async fn review_sql(state: tauri::State<'_, AppState>, id: i64, database: Option
     };
     for risk in risks {
         let writes_rows = risk.findings.iter().any(|f| matches!(f.kind, myq_sql::RiskKind::DeleteWithoutWhere | myq_sql::RiskKind::UpdateWithoutWhere));
-        let estimated_rows = match (&mut conn, writes_rows || is_row_statement(&risk.sql)) {
+        let estimate = writes_rows || is_row_statement(&risk.sql);
+        let estimated_rows = match (&mut conn, estimate) {
+            _ if estimate && pg.is_some() => myq_postgres::estimate_rows(pg.as_ref().unwrap(), database.as_deref(), &risk.sql).await,
             (Some(c), true) => myq_driver::estimate_rows(c, database.as_deref(), &risk.sql).await.ok().flatten(),
             _ => None,
         };
@@ -1902,6 +1909,9 @@ async fn find_usages(state: tauri::State<'_, AppState>, id: i64, db: String, tab
         out.extend(myq_admin::filter_definitions(defs, &db, &table, column.as_deref()));
         return Ok(out);
     }
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::find_usages(&pg, &db, &table, column.as_deref()).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::find_usages(&mut c, &db, &table, column.as_deref()).await.map_err(err)
 }
@@ -2301,12 +2311,25 @@ async fn log_settings(state: tauri::State<'_, AppState>, id: i64) -> Result<myq_
 
 #[tauri::command]
 async fn error_log(state: tauri::State<'_, AppState>, id: i64, limit: u32, levels: Vec<String>, search: String) -> Result<Vec<myq_admin::LogLine>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::error_log(&pg, limit, &levels, &search).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::error_log(&mut c, limit, &levels, &search).await.map_err(err)
 }
 
+/// Who replicates from and to a PostgreSQL server, and what its replication slots keep back.
+#[tauri::command]
+async fn pg_replication(state: tauri::State<'_, AppState>, id: i64) -> Result<Vec<myq_postgres::Section>, String> {
+    let pg = pg_of(&state, id).ok_or("this page is for PostgreSQL")?;
+    myq_postgres::replication(&pg).await.map_err(err)
+}
+
 #[tauri::command]
 async fn slow_log(state: tauri::State<'_, AppState>, id: i64, limit: u32, search: String) -> Result<Vec<myq_admin::SlowQuery>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::slow_log(&pg, limit, &search).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::slow_log(&mut c, limit, &search).await.map_err(err)
 }
@@ -3169,6 +3192,7 @@ pub fn run() {
             log_settings,
             error_log,
             slow_log,
+            pg_replication,
             top_statements,
             sqlite_maintain,
             find_usages,

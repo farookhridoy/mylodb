@@ -123,7 +123,6 @@ impl Capabilities {
     /// For a PostgreSQL server: browse, SQL, the data grid and export; the reasons say what is still to come. `writable` is false
     /// for a connection marked read-only.
     pub fn postgres(writable: bool) -> Capabilities {
-        let later = |what: &str| Cap::no(format!("{what} for PostgreSQL is not available yet"));
         Capabilities {
             flavor: Flavor::Postgres,
             schemas: Cap::yes(),
@@ -131,7 +130,7 @@ impl Capabilities {
             triggers: Cap::yes(),
             events: Cap::no("PostgreSQL has no scheduled events"),
             users: Cap::yes(),
-            replication: later("replication status"),
+            replication: Cap::yes(),
             explain_analyze: Cap::yes(),
             read_only_session: Cap::yes(),
             row_estimates: Cap::yes(),

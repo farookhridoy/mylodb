@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { plainError, usagesApi, type Usage } from "./api";
 
 /** "Where is this used?": the views, routines, triggers, events and keys that mention a table, optionally one of its columns. */
-export default function UsagesDialog(props: { connectionId: number; db: string; table: string; columns: string[]; onClose(): void }) {
+export default function UsagesDialog(props: { postgres?: boolean; connectionId: number; db: string; table: string; columns: string[]; onClose(): void }) {
   const [column, setColumn] = useState("");
   const [rows, setRows] = useState<Usage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -39,7 +39,9 @@ export default function UsagesDialog(props: { connectionId: number; db: string; 
             </section>
           ))}
         </div>
-        <p className="dim small">Renaming a table or column does not change these. Edit each one yourself, or rename and fix them straight after.</p>
+        <p className="dim small">{props.postgres
+          ? "After a rename PostgreSQL keeps views, keys, triggers, policies and indexes working by itself. Functions and procedures are text: edit those yourself. A name that a function puts together while it runs is not found."
+          : "Renaming a table or column does not change these. Edit each one yourself, or rename and fix them straight after."}</p>
         <div className="actions"><button className="primary" onClick={props.onClose}>Close</button></div>
       </div>
     </div>

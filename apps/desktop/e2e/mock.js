@@ -306,6 +306,10 @@ Object.assign(handlers, {
   maintain_tables: (a) => { window.__maint = (window.__maint || []).concat([JSON.parse(JSON.stringify(a))]); return a.tables.flatMap((t) => [{ table: `${a.db}.${t}`, op: a.operation.op, msg_type: "status", msg_text: "OK" }]).concat(a.operation.op === "repair" ? [{ table: `${a.db}.${a.tables[0]}`, op: "repair", msg_type: "note", msg_text: "The storage engine for the table doesn't support repair" }, { table: `${a.db}.ghost`, op: "repair", msg_type: "Error", msg_text: "Table doesn't exist" }] : []); },
   log_settings: () => ({ general_log: false, slow_query_log: false, log_output: "FILE", long_query_time: "10.000000", log_queries_not_using_indexes: false, log_error: "stderr", slow_query_log_file: "/data/slow.log", general_log_file: "/data/general.log", log_bin: true, error_log_in_table: true }),
   error_log: (a) => { window.__errLogArgs = JSON.parse(JSON.stringify(a)); return [{ time: "2026-11-20 10:00:00", level: "Error", source: "Server", text: "Disk almost full" }, { time: "2026-11-20 09:00:00", level: "Warning", source: "InnoDB", text: "Cannot allocate memory" }].filter((l) => a.levels.length === 0 || a.levels.includes(l.level)); },
+  pg_replication: () => [
+    { title: "This server", note: "", grid: { columns: ["Role", "WAL level", "Position", "Behind the primary", "Archiving"], rows: [["primary", "replica", "0/3000148", null, "off"]] } },
+    { title: "Replication slots", note: "There are no replication slots.", grid: { columns: ["Slot", "In use", "WAL kept for it"], rows: [["old_standby", "no", "12 GB"]] } },
+    { title: "What it follows", note: "This server does not follow a primary.", grid: { columns: ["State"], rows: [] } }],
   slow_log: () => { throw "slow queries are not written to a table (log_output does not include TABLE); they go to the file named by `slow_query_log_file`"; },
   binary_logs: () => [{ name: "binlog.000001", size: 1500 }, { name: "binlog.000002", size: 3 * 1024 * 1024 }],
   binlog_events: (a) => { window.__binlogArgs = a; return [{ pos: 4, event_type: "Format_desc", end_pos: 126, info: "Server ver: 9.7.2" }, { pos: 126, event_type: "Query", end_pos: 200, info: "BEGIN" }]; },

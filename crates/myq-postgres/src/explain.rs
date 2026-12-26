@@ -77,6 +77,36 @@ pub(crate) async fn measured_plan(b: &PgBackend, schema: Option<&str>, sql: &str
     outcome
 }
 
+/// The rows the changes in a plan are expected to touch: what goes into each `DELETE` or `UPDATE`, whose own number of rows is 0.
+fn changed_rows(node: &Value) -> Option<f64> {
+    let children = || node.get("Plans").and_then(Value::as_array).into_iter().flatten();
+    let changes = node.get("Node Type").and_then(Value::as_str) == Some("ModifyTable") && matches!(node.get("Operation").and_then(Value::as_str), Some("Delete" | "Update"));
+    let own = changes.then(|| children().filter(|c| matches!(c.get("Parent Relationship").and_then(Value::as_str), Some("Outer" | "Member"))).filter_map(|c| c.get("Plan Rows").and_then(Value::as_f64)).sum::<f64>());
+    children().filter_map(changed_rows).chain(own).reduce(|a, b| a + b)
+}
+
+/// How many rows a DELETE or UPDATE would touch, by the planner's estimate; the statement does not run. None when it cannot be planned.
+pub async fn estimate_rows(b: &PgBackend, schema: Option<&str>, sql: &str) -> Option<u64> {
+    let query = format!("EXPLAIN (FORMAT JSON) {}", explainable(sql, false).ok()?);
+    let b = match schema.filter(|s| !s.is_empty()) {
+        Some(s) => b.with_schema(s),
+        None => b.clone(),
+    };
+    let client = b.reading().await.ok()?;
+    let outcome = async {
+        // planning locks the table as the statement would: the warning must not wait behind someone else
+        client.batch_execute("SET LOCAL lock_timeout = '300ms'; SET LOCAL statement_timeout = '2s'").await.ok()?;
+        client.prepare(&query).await.ok()?;
+        let messages = client.simple_query(&query).await.ok()?;
+        let json = messages.iter().find_map(|m| match m { SimpleQueryMessage::Row(r) => r.get(0).map(str::to_string), _ => None })?;
+        let doc: Value = serde_json::from_str(&json).ok()?;
+        changed_rows(doc.get(0)?.get("Plan")?).map(|n| n as u64)
+    }
+    .await;
+    b.give_back(client).await;
+    outcome
+}
+
 pub async fn explain(b: &PgBackend, schema: Option<&str>, sql: &str, analyze: bool) -> Result<ExplainResult, String> {
     let statement = explainable(sql, analyze)?;
     let client = b.reading().await.map_err(|e| e.0)?;

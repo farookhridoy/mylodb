@@ -4,7 +4,7 @@
 use myq_core::{Backend, Kind};
 use myq_data::{Assign, CellValue, Change, ColumnFilter, Dest, ExportFormat, ExportOptions, Op, PageSpec, Sort};
 use myq_driver::{ConnConfig, SslMode};
-use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, refresh_view_sql, materialized_views, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
+use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, error_log, slow_log, replication, index_advice, find_usages, estimate_rows, refresh_view_sql, materialized_views, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
 use myq_schema::ddl::{ColumnDef, ColumnDefault, ForeignKeyDef, Generated, IndexColumn, IndexDef, IndexKind, RefAction, TableDef};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -608,6 +608,147 @@ async fn sequences_types_extensions_and_refreshing_a_view() {
         assert_eq!(materialized_views(&b, &s, &["v".into(), "mv".into()]).await.unwrap(), ["mv"]);
         let drop = myq_postgres::plan::drop_tables(&s, &[("v".into(), true), ("mv".into(), true)], &["mv".into()]).unwrap().join("\n");
         assert!(b.run(None, &drop).await.unwrap().iter().all(|r| r.error.is_none()), "{drop}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_uses_a_table_and_how_many_rows_a_change_touches() {
+    with_schema("usages", |cfg, b, s| async move {
+        let setup = format!(
+            "SET search_path TO {s};
+             CREATE TABLE orders (id int PRIMARY KEY, total numeric CHECK (total >= 0), note text, tax numeric GENERATED ALWAYS AS (total / 10) STORED);
+             CREATE INDEX orders_note ON orders (lower(note));
+             CREATE TABLE items (order_id int CONSTRAINT items_order REFERENCES orders (id), n int);
+             CREATE VIEW big AS SELECT id, total FROM orders WHERE total > 100;
+             CREATE VIEW bigger AS SELECT id FROM big;
+             CREATE MATERIALIZED VIEW notes AS SELECT note FROM orders;
+             CREATE FUNCTION sum_it() RETURNS numeric LANGUAGE sql AS 'SELECT sum(total) FROM orders';
+             CREATE FUNCTION orders_named() RETURNS int LANGUAGE sql AS 'SELECT 1';
+             CREATE FUNCTION old_orders_text() RETURNS text LANGUAGE sql AS $$ SELECT 'reorders_x'::text $$;
+             CREATE FUNCTION of_row(o orders) RETURNS int LANGUAGE sql AS 'SELECT 1';
+             CREATE FUNCTION stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.note := 'x'; RETURN NEW; END $$;
+             CREATE TRIGGER stamp_it BEFORE UPDATE OF total ON orders FOR EACH ROW EXECUTE FUNCTION stamp();
+             CREATE POLICY mine ON orders USING (note = current_user);
+             CREATE TABLE logs (id int, at int) PARTITION BY RANGE (id);
+             CREATE TABLE logs_a PARTITION OF logs FOR VALUES FROM (0) TO (600);
+             CREATE TABLE logs_b PARTITION OF logs FOR VALUES FROM (600) TO (2000);
+             INSERT INTO orders SELECT g, g, 'n' FROM generate_series(1, 2000) g;
+             INSERT INTO logs SELECT g, 1 FROM generate_series(1, 1000) g;
+             ANALYZE orders; ANALYZE logs"
+        );
+        let r = b.run(None, &setup).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        let names = |u: Vec<myq_admin::Usage>| u.into_iter().map(|u| format!("{}: {}", u.kind, u.name)).collect::<Vec<_>>();
+
+        let all = names(find_usages(&b, &s, "orders", None).await.unwrap());
+        assert_eq!(all, ["foreign key (points here): items.items_order", "materialized view: notes", "view: big", "trigger: stamp_it", "policy: orders.mine", &format!("function: of_row(o {s}.orders)"), "function: sum_it()"], "a view of a view, a name that only resembles it and a function named after it are not uses");
+        let total = find_usages(&b, &s, "orders", Some("total")).await.unwrap();
+        assert!(total.iter().any(|u| u.kind == "view" && u.detail.contains("total")), "{total:?}");
+        assert_eq!(names(total), ["view: big", "trigger: stamp_it", "check constraint: orders_total_check", "generated column: orders.tax", "function: sum_it()"]);
+        let note = find_usages(&b, &s, "orders", Some("note")).await.unwrap();
+        assert!(note.iter().any(|u| u.kind == "trigger" && u.detail.starts_with("stamp: ") && u.detail.contains("NEW.note")), "{note:?}");
+        assert_eq!(names(note), ["materialized view: notes", "trigger: stamp_it", "index: orders_note", "policy: orders.mine"]);
+        assert_eq!(names(find_usages(&b, &s, "items", None).await.unwrap()), ["foreign key (from here): items.items_order"]);
+        assert_eq!(names(find_usages(&b, &s, "big", None).await.unwrap()), ["view: bigger"]);
+        assert_eq!(names(find_usages(&b, &s, "logs", None).await.unwrap()), ["partition: logs_a", "partition: logs_b"]);
+        assert!(find_usages(&b, &s, "orders", Some("nope")).await.is_err() && find_usages(&b, &s, "nope", None).await.is_err());
+
+        // the estimate comes from the plan, and nothing is changed by asking
+        let near = |n: Option<u64>, want: u64| n.is_some_and(|n| n.abs_diff(want) <= want / 5 + 1);
+        for (sql, want) in [("DELETE FROM orders", 2000), ("UPDATE orders SET note = 'y' WHERE id <= 500", 500), ("DELETE FROM logs", 1000), ("WITH gone AS (DELETE FROM orders WHERE id <= 100 RETURNING *) SELECT count(*) FROM gone", 100), ("DELETE FROM orders WHERE id <= 100 AND id IN (SELECT order_id FROM items)", 1)] {
+            let n = estimate_rows(&b, Some(&s), sql).await;
+            assert!(near(n, want) || want == 1 && n.is_some_and(|n| n <= 100), "{sql}: {n:?}");
+        }
+        for sql in ["SELECT * FROM orders", "DELETE FROM nope", "TRUNCATE orders", "EXPLAIN ANALYZE DELETE FROM orders", "DELETE FROM orders; DELETE FROM items", "INSERT INTO items VALUES (1, 1)"] {
+            assert_eq!(estimate_rows(&b, Some(&s), sql).await, None, "{sql}");
+        }
+        assert!(near(estimate_rows(&PgBackend::new(ConnConfig { read_only: true, ..cfg.clone() }), Some(&s), "DELETE FROM orders").await, 2000));
+        // a table that is locked does not hold the warning up
+        let other = PgBackend::new(cfg);
+        let holding = other.clone();
+        let lock = format!("BEGIN; LOCK TABLE {s}.orders IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(2); ROLLBACK");
+        let held = tokio::spawn(async move { holding.run(None, &lock).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = Instant::now();
+        assert_eq!(estimate_rows(&b, Some(&s), "DELETE FROM orders").await, None);
+        assert!(started.elapsed() < Duration::from_millis(1200), "{:?}", started.elapsed());
+        held.await.unwrap().unwrap();
+        let r = b.run(None, &format!("SELECT count(*) FROM {s}.orders")).await.unwrap();
+        assert_eq!(r[0].sets[0].rows[0][0].as_deref(), Some("2000"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_index_advisor_finds_what_can_go_and_what_is_missing() {
+    with_schema("advice", |_cfg, b, s| async move {
+        let setup = format!(
+            "SET search_path TO {s};
+             CREATE TABLE customers (id int PRIMARY KEY, email text CONSTRAINT one_email UNIQUE, a int, b int);
+             CREATE INDEX email_again ON customers (email);
+             CREATE INDEX email_pattern ON customers (email text_pattern_ops);
+             CREATE INDEX email_lower ON customers (lower(email));
+             CREATE INDEX email_lower_a ON customers (lower(email), a);
+             CREATE INDEX a_only ON customers (a);
+             CREATE INDEX a_desc ON customers (a DESC NULLS LAST);
+             CREATE INDEX a_b ON customers (a, b);
+             CREATE INDEX a_some ON customers (a) WHERE b > 0;
+             CREATE TABLE orders (id int PRIMARY KEY, customer int CONSTRAINT to_customer REFERENCES customers, x int, y int);
+             CREATE TABLE pairs (x int, y int, PRIMARY KEY (x, y));
+             ALTER TABLE orders ADD CONSTRAINT to_pair FOREIGN KEY (x, y) REFERENCES pairs;
+             CREATE INDEX pair_turned ON orders (y, x);
+             CREATE TABLE parts (id int, v int) PARTITION BY RANGE (id);
+             CREATE TABLE parts_a PARTITION OF parts FOR VALUES FROM (0) TO (10);
+             CREATE INDEX parts_v ON parts (v);
+             CREATE INDEX parts_v_id ON parts (v, id);
+             CREATE TABLE dup (n int); INSERT INTO dup VALUES (1), (1)"
+        );
+        let r = b.run(None, &setup).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        // a build that fails leaves its index behind
+        assert!(b.run(None, &format!("CREATE UNIQUE INDEX CONCURRENTLY broken ON {s}.dup (n)")).await.unwrap()[0].error.is_some());
+        let advice = index_advice(&b, &s).await.unwrap();
+        let mut found: Vec<String> = advice.findings.iter().map(|f| format!("{:?} {}", f.kind, f.index)).collect();
+        found.sort();
+        assert_eq!(found, ["Duplicate email_again", "Invalid broken", "MissingForeignKeyIndex to_customer", "Redundant a_only", "Redundant email_lower", "Redundant parts_v"], "{:?}", advice.findings);
+        assert_eq!(advice.tables, 5);
+        assert!(advice.unused.iter().any(|u| u.1 == "a_b") && !advice.unused.iter().any(|u| u.1 == "one_email" || u.1.ends_with("_pkey")), "{:?}", advice.unused);
+        let fix: String = advice.findings.iter().map(|f| format!("{};\n", f.sql)).collect();
+        let r = b.run(None, &format!("BEGIN; {fix} COMMIT")).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        assert!(index_advice(&b, &s).await.unwrap().findings.is_empty(), "nothing is left to say");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_log_is_read_and_replication_is_described() {
+    with_schema("logs", |_cfg, b, s| async move {
+        let on: bool = b.run(None, "SHOW logging_collector").await.unwrap()[0].sets[0].rows[0][0].as_deref() == Some("on");
+        if on {
+            let marker = format!("no_such_{s}");
+            let _ = b.run(None, &format!("SELECT\n  * FROM \"{marker}\"")).await.unwrap();
+            let r = b.run(None, &format!("SET log_min_duration_statement = 0; SELECT '{marker} slow',\n  pg_sleep(0.05); RESET log_min_duration_statement")).await.unwrap();
+            assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let lines = error_log(&b, 50, &["Error".into()], &marker).await.unwrap();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].level == "ERROR" && lines[0].time.starts_with("20") && lines[0].text.contains("does not exist") && lines[0].text.contains("STATEMENT: SELECT\n  * FROM"), "{lines:?}");
+            let slow = slow_log(&b, 50, &format!("{marker} slow")).await.unwrap();
+            assert!(slow.iter().any(|q| q.sql_text.contains("pg_sleep") && q.query_time.starts_with("0.0")), "{slow:?}");
+        } else {
+            let e = error_log(&b, 10, &[], "").await.unwrap_err().0;
+            assert!(e.contains("logging_collector"), "{e}");
+        }
+        let r = b.run(None, &format!("CREATE TABLE {s}.t (id int); CREATE PUBLICATION {s}_pub FOR TABLE {s}.t")).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        let parts = replication(&b).await.unwrap();
+        b.run(None, &format!("DROP PUBLICATION {s}_pub")).await.unwrap();
+        assert!(parts.iter().all(|p| !p.note.starts_with("Not available")), "{parts:?}");
+        assert_eq!(parts[0].grid.rows[0][0].as_deref(), Some("primary"));
+        let published = parts.iter().find(|p| p.title.starts_with("Publications")).unwrap();
+        assert!(published.grid.rows.iter().any(|r| r[0].as_deref() == Some(&format!("{s}_pub")) && r[2].as_deref() == Some("1") && r[3].as_deref() == Some("insert, update, delete, truncate")), "{published:?}");
     })
     .await;
 }

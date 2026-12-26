@@ -30,6 +30,10 @@ PostgreSQL, parts two, three and four.
 * **Schemas and Structure pages**: create, rename and drop schemas, and copy, empty, drop, rename, prefix, vacuum and analyze tables, each previewed first. The Home page works too.
 * **Faster paging**: a table with a primary key of integers, text, dates or UUIDs is paged by key position, so a page far into a very large table is as fast as the first.
 * **SQL editor**: PostgreSQL colouring and keywords, and **Format** works.
+* **Where is it used…** for tables, views and columns: keys, views, triggers, policies, partitions, functions, indexes, checks and generated columns.
+* **Logs** (the server's log file and its slow statements) and **Replication** status in the server tools.
+* **Index advisor** for a schema: duplicate, redundant, unfinished and unused indexes, and foreign keys without one.
+* The warning before a dangerous `DELETE` or `UPDATE` says about how many rows it would touch.
 * **Sequences, types and extensions** in the browser, with their definitions, *Drop* and templates for new ones. **Materialized views** are marked, and *Refresh its data* fills them again, without locking readers when the view has a unique index.
 * **Properties** and **Diagram** views of a table: columns, constraints with their rules, indexes, keys in both directions, triggers, partitions, sizes and scan counts, and a script that makes the table again. Also for views and materialized views.
 * The **Data dictionary**, the **Info** tab and the sizes in the tree work on PostgreSQL.

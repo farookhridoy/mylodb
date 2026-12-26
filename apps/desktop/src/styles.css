@@ -246,6 +246,7 @@ table.stages, table.counters { border-collapse: collapse; width: 100%; font-size
 .proc-detail { padding: 10px; display: flex; flex-direction: column; gap: 8px; } .proc-detail pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px "SF Mono", Menlo, monospace; }
 td.val { max-width: 560px; overflow: hidden; text-overflow: ellipsis; font-family: "SF Mono", Menlo, monospace; } td.moving { color: var(--good); }
 .vars .note { padding: 6px 12px; } tr.ok td:first-child { border-left: 3px solid var(--good); } tr.bad td:first-child { border-left: 3px solid var(--bad); } tr.warn td:first-child { border-left: 3px solid var(--warn); }
+.replication { padding: 0 12px 16px; } .replication h3 { margin: 16px 0 6px; } .replication .dg-toolbar { padding-left: 0; }
 .logtable td.msg { white-space: pre-wrap; word-break: break-word; max-width: 900px; font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
 .logtable tr.lvl-error td:nth-child(2) { color: var(--bad-text); } .logtable tr.lvl-warning td:nth-child(2) { color: var(--warn); } .logtable tr.lvl-system td:nth-child(2) { color: var(--info); }
 

@@ -6,6 +6,7 @@ mod admin;
 mod backend;
 mod check;
 mod compare;
+mod compare_objects;
 mod copy;
 mod designer;
 mod dump;

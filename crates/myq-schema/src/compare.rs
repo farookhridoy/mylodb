@@ -25,6 +25,22 @@ pub struct TableChange {
     /// Statements that must run after every table exists: the foreign keys of new tables.
     pub deferred: Vec<String>,
     pub destructive: bool,
+    /// What it is when it is not a table (`view`, `function` ...). PostgreSQL only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    /// When it is made: tables at `TABLE_STAGE`, what they need before them, what needs them after.
+    pub stage: u8,
+    /// Statements that run before everything else, the last change's first: what is in the way of the other changes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
+}
+
+pub const TABLE_STAGE: u8 = 3;
+
+impl TableChange {
+    fn table(table: &str, kind: ChangeKind, statements: Vec<String>) -> TableChange {
+        TableChange { table: table.into(), kind, statements, deferred: vec![], destructive: kind == ChangeKind::Removed, object: None, stage: TABLE_STAGE, before: vec![] }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -32,14 +48,22 @@ pub struct SchemaDiff {
     pub changes: Vec<TableChange>,
     /// Tables that are the same in both.
     pub identical: usize,
+    /// Other objects that are the same in both.
+    #[serde(default)]
+    pub identical_objects: usize,
 }
 
 impl SchemaDiff {
-    /// The script for the chosen tables, in an order that works: creates and alters, then the new tables' foreign keys, then drops.
+    /// The script for the chosen tables and objects, in an order that works: what is in the way, creates and alters, the new tables' foreign
+    /// keys, what is built on the tables, then drops.
     pub fn script(&self, chosen: &[String]) -> Vec<String> {
         let picked: Vec<&TableChange> = self.changes.iter().filter(|c| chosen.contains(&c.table)).collect();
-        let mut out: Vec<String> = picked.iter().filter(|c| c.kind != ChangeKind::Removed).flat_map(|c| c.statements.clone()).collect();
+        let mut out: Vec<String> = picked.iter().rev().flat_map(|c| c.before.clone()).collect();
+        let mut made: Vec<&&TableChange> = picked.iter().filter(|c| c.kind != ChangeKind::Removed).collect();
+        made.sort_by_key(|c| c.stage);
+        out.extend(made.iter().filter(|c| c.stage <= TABLE_STAGE).flat_map(|c| c.statements.clone()));
         out.extend(picked.iter().flat_map(|c| c.deferred.clone()));
+        out.extend(made.iter().filter(|c| c.stage > TABLE_STAGE).flat_map(|c| c.statements.clone()));
         out.extend(picked.iter().filter(|c| c.kind == ChangeKind::Removed).flat_map(|c| c.statements.clone()));
         out.into_iter().map(|s| if s.ends_with(';') { s } else { format!("{s};") }).collect()
     }
@@ -133,14 +157,14 @@ pub fn compare_with(source: &[TableDef], source_db: &str, target: &[TableDef], t
                 }
                 let keys = std::mem::take(&mut bare.foreign_keys);
                 let deferred = keys.iter().map(|f| sql.add_foreign_key(&s.name, &own_schema(f, source_db))).collect();
-                changes.push(TableChange { table: s.name.clone(), kind: ChangeKind::Added, statements: sql.create(&bare).map_err(named)?, deferred, destructive: false });
+                changes.push(TableChange { deferred, ..TableChange::table(&s.name, ChangeKind::Added, sql.create(&bare).map_err(named)?) });
             }
             Some(t) => {
                 let statements = sql.alter(t, &as_edit_of(s, t, source_db)).map_err(named)?;
                 if statements.is_empty() {
                     identical += 1;
                 } else {
-                    changes.push(TableChange { table: s.name.clone(), kind: ChangeKind::Changed, statements, deferred: vec![], destructive: false });
+                    changes.push(TableChange::table(&s.name, ChangeKind::Changed, statements));
                 }
             }
         }
@@ -148,9 +172,9 @@ pub fn compare_with(source: &[TableDef], source_db: &str, target: &[TableDef], t
     changes.sort_by(|a, b| a.table.cmp(&b.table));
     let gone = target.iter().filter(|t| !source.iter().any(|s| s.name == t.name)).collect();
     for t in drop_order(gone, target_db) {
-        changes.push(TableChange { table: t.name.clone(), kind: ChangeKind::Removed, statements: vec![sql.drop(&t.name)], deferred: vec![], destructive: true });
+        changes.push(TableChange::table(&t.name, ChangeKind::Removed, vec![sql.drop(&t.name)]));
     }
-    Ok(SchemaDiff { changes, identical })
+    Ok(SchemaDiff { changes, identical, identical_objects: 0 })
 }
 
 #[cfg(test)]

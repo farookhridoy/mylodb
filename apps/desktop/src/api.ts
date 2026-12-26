@@ -271,8 +271,14 @@ export interface ErModel { tables: ErTable[]; relations: ErRelation[] }
 export const erApi = { model: (id: number, db: string) => invoke<ErModel>("er_model", { id, db }) };
 
 export type ChangeKind = "added" | "changed" | "removed";
-export interface TableChange { table: string; kind: ChangeKind; statements: string[]; deferred: string[]; destructive: boolean }
-export interface SchemaCompare { changes: TableChange[]; identical: number; warnings: string[] }
+export interface TableChange {
+  table: string; kind: ChangeKind; statements: string[]; deferred: string[]; destructive: boolean;
+  /** What it is when it is not a table, and when it is made (tables at 3). PostgreSQL only. */
+  object?: string; stage?: number;
+  /** Runs before everything else, the last change's first. */
+  before?: string[];
+}
+export interface SchemaCompare { changes: TableChange[]; identical: number; identical_objects?: number; warnings: string[] }
 export const compareApi = {
   schemas: (source_id: number, source_db: string, target_id: number, target_db: string) => invoke<SchemaCompare>("schema_compare", { sourceId: source_id, sourceDb: source_db, targetId: target_id, targetDb: target_db }),
 };

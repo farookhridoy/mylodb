@@ -2,7 +2,7 @@
 //! A function is listed with its argument types (`area(numeric, numeric)`), because several may share a name; a trigger with its table
 //! (`audit ON orders`), because its name is unique only there.
 
-use crate::backend::{PgBackend, SYSTEM};
+use crate::backend::{explain, PgBackend, SYSTEM};
 use crate::grid::q;
 use myq_core::{BackendError, BackendResult, Kind, Node};
 
@@ -204,21 +204,28 @@ async fn sequence_script(b: &PgBackend, schema: &str, name: &str) -> BackendResu
 }
 
 async fn type_script(b: &PgBackend, schema: &str, name: &str) -> BackendResult<String> {
-    let rows = b
+    let c = b.checkout().await?;
+    let out = type_script_with(&c, schema, name).await;
+    b.give_back(c).await;
+    out
+}
+
+pub(crate) async fn type_script_with(c: &tokio_postgres::Client, schema: &str, name: &str) -> BackendResult<String> {
+    let rows = c
         .query(&format!("SELECT t.oid, t.typtype::text, t.typrelid FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = $1 AND t.typname = $2 AND {OWN_TYPE}"), &[&schema, &name])
-        .await?;
+        .await.map_err(explain)?;
     let r = rows.first().ok_or_else(|| missing(schema, name))?;
     let (oid, kind, relation): (u32, String, u32) = (r.get(0), r.get(1), r.get(2));
     let target = format!("{}.{}", q(schema), q(name));
     let comment = one_line(&target);
     let (create, change) = match kind.as_str() {
         "e" => {
-            let rows = b.query("SELECT enumlabel::text FROM pg_catalog.pg_enum WHERE enumtypid = $1 ORDER BY enumsortorder", &[&oid]).await?;
+            let rows = c.query("SELECT enumlabel::text FROM pg_catalog.pg_enum WHERE enumtypid = $1 ORDER BY enumsortorder", &[&oid]).await.map_err(explain)?;
             let labels: Vec<String> = rows.iter().map(|r| format!("  {}", lit(&r.get::<_, String>(0)))).collect();
             (format!("CREATE TYPE {target} AS ENUM (\n{}\n);", labels.join(",\n")), vec![format!("ALTER TYPE {comment} ADD VALUE 'new value';"), format!("ALTER TYPE {comment} RENAME VALUE 'old' TO 'new';")])
         }
         "d" => {
-            let rows = b
+            let rows = c
                 .query(
                     "SELECT pg_catalog.format_type(t.typbasetype, t.typtypmod), t.typnotnull, t.typdefault,
                         CASE WHEN t.typcollation <> 0 AND t.typcollation <> bt.typcollation THEN pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(co.collname) END,
@@ -226,7 +233,7 @@ async fn type_script(b: &PgBackend, schema: &str, name: &str) -> BackendResult<S
                      FROM pg_catalog.pg_type t JOIN pg_catalog.pg_type bt ON bt.oid = t.typbasetype LEFT JOIN pg_catalog.pg_collation co ON co.oid = t.typcollation LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace WHERE t.oid = $1",
                     &[&oid],
                 )
-                .await?;
+                .await.map_err(explain)?;
             let r = rows.first().ok_or_else(|| missing(schema, name))?;
             let mut out = format!("CREATE DOMAIN {target} AS {}", r.get::<_, String>(0));
             if let Some(c) = r.get::<_, Option<String>>(3) {
@@ -244,14 +251,14 @@ async fn type_script(b: &PgBackend, schema: &str, name: &str) -> BackendResult<S
             (out + ";", vec![format!("ALTER DOMAIN {comment} ADD CHECK (VALUE IS NOT NULL);")])
         }
         "c" => {
-            let rows = b
+            let rows = c
                 .query("SELECT a.attname::text, pg_catalog.format_type(a.atttypid, a.atttypmod), CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation THEN pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(co.collname) END FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum", &[&relation])
-                .await?;
+                .await.map_err(explain)?;
             let fields: Vec<String> = rows.iter().map(|r| format!("  {} {}{}", q(r.get(0)), r.get::<_, String>(1), r.get::<_, Option<String>>(2).map(|c| format!(" COLLATE {c}")).unwrap_or_default())).collect();
             (format!("CREATE TYPE {target} AS (\n{}\n);", fields.join(",\n")), vec![format!("ALTER TYPE {comment} ADD ATTRIBUTE new_field text;")])
         }
         _ => {
-            let rows = b
+            let rows = c
                 .query(
                     "SELECT pg_catalog.format_type(r.rngsubtype, NULL),
                         CASE WHEN NOT o.opcdefault THEN pg_catalog.quote_ident(opn.nspname) || '.' || pg_catalog.quote_ident(o.opcname) END,
@@ -261,7 +268,7 @@ async fn type_script(b: &PgBackend, schema: &str, name: &str) -> BackendResult<S
                      LEFT JOIN pg_catalog.pg_collation co ON co.oid = r.rngcollation LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace WHERE r.rngtypid = $1",
                     &[&oid],
                 )
-                .await?;
+                .await.map_err(explain)?;
             let r = rows.first().ok_or_else(|| missing(schema, name))?;
             let mut options = vec![format!("SUBTYPE = {}", r.get::<_, String>(0))];
             for (i, word) in [(1, "SUBTYPE_OPCLASS"), (2, "COLLATION"), (3, "SUBTYPE_DIFF")] {

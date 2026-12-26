@@ -15,6 +15,7 @@
 * PostgreSQL: the process list tells the server's own background processes apart: they are hidden with the idle sessions, never marked slow, and cannot be stopped.
 * PostgreSQL: the server address was shown with a network suffix (`127.0.0.1/32`), several texts said *database* for a schema, and Maintenance and Import CSV now start on the selected schema or database.
 * PostgreSQL: reading the object list could crash when a function was dropped by someone else at that moment, and dropping a materialized view from the Structure page failed.
+* PostgreSQL: MyLoDB no longer writes "there is no transaction in progress" into the server's log with every request.
 * The boxes of Data search, Compare schemas and the query builder have room between them again, and the charts no longer say "does not report" before the first sample.
 
 PostgreSQL, parts two, three and four.

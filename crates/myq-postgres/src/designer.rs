@@ -536,7 +536,7 @@ pub async fn apply_ddl(b: &PgBackend, statements: &[String]) -> Result<()> {
     }
     .await;
     // rolls back whatever was not committed
-    b.give_back(client).await;
+    b.give_back_after(client, outcome.is_ok()).await;
     outcome
 }
 

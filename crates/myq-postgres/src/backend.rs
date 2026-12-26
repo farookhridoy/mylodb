@@ -170,9 +170,27 @@ impl PgBackend {
         }
     }
 
-    /// Put a connection back with its session as new (search path, settings, temporary tables, an open transaction).
+    /// Undo the open transaction and put the connection back. Outside a transaction use `put_back`: there the server writes a warning
+    /// into its log for every rollback.
     pub(crate) async fn give_back(&self, c: Client) {
-        if c.batch_execute("ROLLBACK").await.is_ok() && c.batch_execute("DISCARD ALL").await.is_ok() {
+        if c.batch_execute("ROLLBACK").await.is_ok() {
+            self.put_back(c).await;
+        }
+    }
+
+    /// Put a connection back after work that ends its own transaction when it succeeds.
+    pub(crate) async fn give_back_after(&self, c: Client, committed: bool) {
+        if committed {
+            self.put_back(c).await;
+        } else {
+            self.give_back(c).await;
+        }
+    }
+
+    /// Put a connection without an open transaction back with its session as new (search path, settings, temporary tables). Should one
+    /// be open after all, `DISCARD ALL` fails and the connection is closed, which undoes it.
+    pub(crate) async fn put_back(&self, c: Client) {
+        if c.batch_execute("DISCARD ALL").await.is_ok() {
             let mut idle = self.idle.lock().unwrap();
             if idle.len() < IDLE {
                 idle.push(c);
@@ -183,7 +201,7 @@ impl PgBackend {
     pub(crate) async fn query(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> BackendResult<Vec<Row>> {
         let c = self.checkout().await?;
         let rows = c.query(sql, params).await.map_err(explain);
-        self.give_back(c).await;
+        self.put_back(c).await;
         rows
     }
 
@@ -205,6 +223,7 @@ impl PgBackend {
             })
         });
         let mut results = Vec::new();
+        let mut in_transaction = false;
         for stmt in split(sql) {
             if token.stopped() {
                 results.push(StatementResult { sql: stmt.text, error: Some("Cancelled before it started.".into()), ..Default::default() });
@@ -222,6 +241,8 @@ impl PgBackend {
                     e.0
                 });
             }
+            // a read-only connection has ended its own transaction already
+            in_transaction = !self.cfg.read_only && open_after(in_transaction, &stmt.text, res.error.is_none());
             res.elapsed_ms = started.elapsed().as_millis() as u64;
             results.push(res);
         }
@@ -231,7 +252,7 @@ impl PgBackend {
         // a late cancel must not hit whoever uses this connection next
         *token.handle.lock().unwrap() = None;
         if !token.stopped() {
-            self.give_back(client).await;
+            self.give_back_after(client, !in_transaction).await;
         }
         Ok(results)
     }
@@ -250,6 +271,18 @@ impl PgBackend {
         let outcome = execute(client, sql, res).await;
         let _ = client.batch_execute("ROLLBACK").await;
         outcome
+    }
+}
+
+/// Whether a transaction is open after a statement, by its first words.
+fn open_after(open: bool, sql: &str, worked: bool) -> bool {
+    let words: Vec<String> = sql.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).map(str::to_ascii_uppercase).collect();
+    let has = |w: &str| words.iter().any(|x| x == w);
+    match words.first().map(String::as_str) {
+        Some("BEGIN" | "START") => open || worked,
+        // a commit that fails ends the transaction too
+        Some("COMMIT" | "END" | "ROLLBACK" | "ABORT") => open && (has("TO") || (has("CHAIN") && !has("NO"))),
+        _ => open,
     }
 }
 
@@ -418,5 +451,21 @@ impl Backend for PgBackend {
 
     async fn run(&self, database: Option<&str>, sql: &str) -> BackendResult<Vec<StatementResult>> {
         self.run_cancellable(database, sql, Arc::new(CancelToken::new()), None).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_after;
+
+    #[test]
+    fn a_script_leaves_a_transaction_open_or_not() {
+        let after = |script: &[(&str, bool)]| script.iter().fold(false, |open, (sql, worked)| open_after(open, sql, *worked));
+        assert!(!after(&[("SELECT 1", true)]));
+        assert!(after(&[("begin", true), ("SELECT 1/0", false)]));
+        assert!(!after(&[("START TRANSACTION", true), ("COMMIT", false)]));
+        assert!(after(&[("BEGIN", true), ("ROLLBACK TO SAVEPOINT a", true)]));
+        assert!(after(&[("BEGIN", true), ("COMMIT AND CHAIN", true)]) && !after(&[("BEGIN", true), ("COMMIT AND NO CHAIN", true)]));
+        assert!(!after(&[("BEGIN", false)]));
     }
 }

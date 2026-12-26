@@ -206,7 +206,7 @@ async fn sequence_script(b: &PgBackend, schema: &str, name: &str) -> BackendResu
 async fn type_script(b: &PgBackend, schema: &str, name: &str) -> BackendResult<String> {
     let c = b.checkout().await?;
     let out = type_script_with(&c, schema, name).await;
-    b.give_back(c).await;
+    b.put_back(c).await;
     out
 }
 

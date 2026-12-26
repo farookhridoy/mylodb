@@ -234,7 +234,7 @@ pub async fn apply_role(b: &PgBackend, statements: &[String]) -> BackendResult<(
     if r.is_err() {
         let _ = c.batch_execute("ROLLBACK").await;
     }
-    b.give_back(c).await;
+    b.put_back(c).await;
     r
 }
 

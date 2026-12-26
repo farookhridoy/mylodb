@@ -193,6 +193,6 @@ pub async fn apply_changes(b: &PgBackend, schema: &str, table: &str, changes: &[
     }
     .await;
     // rolls back whatever was not committed
-    b.give_back(client).await;
+    b.give_back_after(client, outcome.is_ok()).await;
     outcome
 }

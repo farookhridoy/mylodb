@@ -4,7 +4,7 @@
 //! - `orders`        case-insensitive substring
 //! - `ord*` `*_log`  glob (`*` any run, `?` one char), anchored
 //! - `/^tmp_\d+$/`   regex (case-insensitive)
-//! - `type:table`    restrict kind (database, table, view, procedure, function, trigger, event, column)
+//! - `type:table`    restrict kind (database, table, view, procedure, function, trigger, event, sequence, type, extension, column)
 //! - `db:shop`       restrict to a database (substring)
 //! - `col:email`     shorthand for `type:column` + name match
 

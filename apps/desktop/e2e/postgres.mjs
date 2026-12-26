@@ -293,6 +293,39 @@ await page.click(".server-tools button:text-is('Maintenance')");
 assert.equal(await page.locator(".server-tools select").first().inputValue(), "shop", "the selected schema comes first");
 ok("background processes are told apart, and maintenance starts on the selected schema");
 
+// sequences, types and extensions have their groups; a materialized view says so and its data can be refreshed
+await page.evaluate(() => {
+  const n = (kind, name, parent = null) => ({ database: "shop", kind, name, parent });
+  window.__extraNodes = [n("view", "mv_daily"), n("sequence", "orders_id_seq", "orders"), n("type", "mood"), n("extension", "citext")];
+  window.__definitions = { "type:mood": "CREATE TYPE \"shop\".\"mood\" AS ENUM (\n  'ok'\n);\n" };
+  window.__statKinds = { mv_daily: "materialized view" };
+});
+await page.locator(".tree .db:has-text('shop')").click({ button: "right" });
+assert.equal(await page.locator(".ctx >> text=Refresh").count(), 1);
+await page.click(".ctx >> text=Refresh");
+await page.waitForSelector(".row-item.group:has-text('Extensions')");
+for (const g of ["Sequences", "Types", "Extensions"]) await page.click(`.row-item.group:has-text('${g}')`);
+assert.match(await page.locator(".row-item.leaf:has-text('orders_id_seq')").innerText(), /· orders/, "a serial column's sequence names its table");
+await page.locator(".row-item.leaf:has-text('mood')").dblclick();
+await page.waitForFunction(() => document.querySelector(".cm-content")?.innerText.includes("AS ENUM"));
+await page.locator(".row-item.leaf:has-text('citext')").click({ button: "right" });
+await page.click(".ctx >> text=Drop…");
+await page.waitForSelector(".preview-dialog .preview-sql");
+assert.deepEqual((await calls("build_plan")).at(-1).op, { op: "drop_object", db: "shop", kind: "extension", name: "citext" });
+await page.click(".preview-dialog button:text-is('Cancel')");
+if (!(await page.locator(".row-item.leaf:has-text('v_orders')").count())) await page.click(".row-item.group:has-text('Views')");
+await page.waitForSelector(".row-item.leaf:has-text('mv_daily'):has-text('· materialized')");
+await page.locator(".row-item.leaf:has-text('v_orders')").click({ button: "right" });
+await page.waitForSelector(".ctx");
+assert.equal(await page.locator(".ctx >> text=Refresh its data").count(), 0, "a plain view has nothing to refresh");
+await page.keyboard.press("Escape");
+await page.locator(".row-item.leaf:has-text('mv_daily')").click({ button: "right" });
+await page.click(".ctx >> text=Refresh its data…");
+await page.waitForSelector(".preview-dialog .preview-sql:has-text('REFRESH MATERIALIZED VIEW')");
+await page.click("button:text-is('Refresh data')");
+await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "run_plan" && c.args.statements[0].startsWith("REFRESH")));
+ok("sequences, types and extensions are browsed, and a materialized view is refreshed");
+
 assert.deepEqual(errors, []);
 await browser.close();
 console.log("ALL POSTGRESQL CHECKS PASSED");

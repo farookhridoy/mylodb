@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type Kind = "database" | "table" | "view" | "procedure" | "function" | "trigger" | "event" | "column";
+export type Kind = "database" | "table" | "view" | "procedure" | "function" | "trigger" | "event" | "sequence" | "type" | "extension" | "column";
 export interface Node { database: string; kind: Kind; name: string; parent: string | null }
 export type SslMode = "disabled" | "required" | "verifyca" | "skipverify";
 export type SshAuth = { method: "password" } | { method: "key"; path: string };
@@ -299,7 +299,7 @@ export interface FormatOptions {
 export interface Hint { severity: "warning" | "info" | "good"; message: string; table: string | null }
 export interface ExplainResult { plan: ResultSet; json: string | null; tree: string | null; hints: Hint[] }
 /** Size (data + index bytes) and row estimate of a table; views have none. */
-export interface TableStat { name: string; bytes: number | null; rows: number | null }
+export interface TableStat { name: string; bytes: number | null; rows: number | null; /** `materialized view`, `partitioned` or `foreign` (PostgreSQL). */ kind?: string }
 export interface TableInfo {
   is_view: boolean; engine: string | null; collation: string | null; charset: string | null; auto_increment: number | null; comment: string; partitioned: boolean;
   row_format: string | null; rows: number | null; avg_row_length: number | null; data_length: number | null; index_length: number | null; data_free: number | null;
@@ -534,6 +534,7 @@ export type PlanOp =
   | { op: "copy_database"; src: string; dst: string; with_data: boolean; collation: string | null }
   | { op: "rename_database"; old: string; new: string; collation: string | null }
   | { op: "create_database"; name: string; collation: string | null }
+  | { op: "refresh_view"; db: string; name: string }
   | { op: "drop_object"; db: string; kind: Kind; name: string }
   | { op: "rename_table"; db: string; from: string; to: string }
   | { op: "rename_routine"; db: string; kind: Kind; from: string; to: string; definition: string };

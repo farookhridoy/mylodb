@@ -2,7 +2,7 @@ import { formatBytes } from "./browserMeta";
 import type { Node, TableStat } from "./api";
 import { useTableOverview } from "./tableOverview";
 
-const KINDS: [Node["kind"], string][] = [["table", "Tables"], ["view", "Views"], ["procedure", "Procedures"], ["function", "Functions"], ["trigger", "Triggers"], ["event", "Events"]];
+const KINDS: [Node["kind"], string][] = [["table", "Tables"], ["view", "Views"], ["procedure", "Procedures"], ["function", "Functions"], ["trigger", "Triggers"], ["event", "Events"], ["sequence", "Sequences"], ["type", "Types"], ["extension", "Extensions"]];
 
 /** Facts about what is selected in the object tree: shown in the Info tab of the results pane (not in the sidebar, which is for the tree). */
 export default function ObjectInfo(props: { connectionId: number; db: string | null; table: string | null; index: Node[]; stats: Record<string, Record<string, TableStat>> }) {

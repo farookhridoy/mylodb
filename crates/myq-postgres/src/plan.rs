@@ -59,18 +59,17 @@ pub fn rename_schema(old: &str, new: &str) -> PlanResult {
     Ok(vec![format!("ALTER SCHEMA {} RENAME TO {};", qi(old), qi(new))])
 }
 
-pub fn drop_tables(schema: &str, objects: &[(String, bool)]) -> PlanResult {
+/// `materialized` names the views among `objects` that are materialized: `DROP VIEW` refuses those.
+pub fn drop_tables(schema: &str, objects: &[(String, bool)], materialized: &[String]) -> PlanResult {
     nonempty(&objects.iter().map(|o| o.0.clone()).collect::<Vec<_>>(), "table")?;
-    let list = |view: bool| objects.iter().filter(|o| o.1 == view).map(|o| qualified(schema, &o.0)).collect::<Vec<_>>().join(", ");
-    let mut out = Vec::new();
-    let (tables, views) = (list(false), list(true));
-    if !tables.is_empty() {
-        out.push(format!("DROP TABLE {tables};"));
-    }
-    if !views.is_empty() {
-        out.push(format!("DROP VIEW {views};"));
-    }
-    Ok(out)
+    let word = |o: &(String, bool)| if !o.1 { "TABLE" } else if materialized.contains(&o.0) { "MATERIALIZED VIEW" } else { "VIEW" };
+    Ok(["TABLE", "VIEW", "MATERIALIZED VIEW"]
+        .iter()
+        .filter_map(|w| {
+            let list: Vec<String> = objects.iter().filter(|o| word(o) == *w).map(|o| qualified(schema, &o.0)).collect();
+            (!list.is_empty()).then(|| format!("DROP {w} {};", list.join(", ")))
+        })
+        .collect())
 }
 
 /// `TRUNCATE` restarts identity columns, as MySQL's resets AUTO_INCREMENT. A table that foreign keys point at is refused by the server.
@@ -155,7 +154,7 @@ mod tests {
         assert_eq!(create_schema("My Schema").unwrap(), ["CREATE SCHEMA \"My Schema\";"]);
         assert!(create_schema("pg_x").is_err() && drop_schemas(&["public".into(), "information_schema".into()]).is_err());
         assert_eq!(drop_schemas(&["a".into()]).unwrap(), ["DROP SCHEMA \"a\" CASCADE;"]);
-        assert_eq!(drop_tables("s", &[("t".into(), false), ("v".into(), true)]).unwrap(), ["DROP TABLE \"s\".\"t\";", "DROP VIEW \"s\".\"v\";"]);
+        assert_eq!(drop_tables("s", &[("t".into(), false), ("v".into(), true), ("m".into(), true)], &["m".into()]).unwrap(), ["DROP TABLE \"s\".\"t\";", "DROP VIEW \"s\".\"v\";", "DROP MATERIALIZED VIEW \"s\".\"m\";"]);
         assert_eq!(empty_tables("s", &[("a".into(), false), ("b".into(), false)]).unwrap(), ["TRUNCATE TABLE \"s\".\"a\", \"s\".\"b\" RESTART IDENTITY;"]);
         assert!(empty_tables("s", &[("v".into(), true)]).is_err());
 let copy = |identity: Option<&str>| [Copy { from: "a".into(), to: "b".into(), columns: vec!["id".into(), "x".into()], identity: identity.map(Into::into) }];

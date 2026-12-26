@@ -15,6 +15,9 @@ const GROUPS: { kind: Kind; label: string }[] = [
   { kind: "function", label: "Functions" },
   { kind: "trigger", label: "Triggers" },
   { kind: "event", label: "Events" },
+  { kind: "sequence", label: "Sequences" },
+  { kind: "type", label: "Types" },
+  { kind: "extension", label: "Extensions" },
 ];
 
 /** Highlight the case-insensitive substring terms of the query inside a name. */
@@ -29,7 +32,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 interface Entry { pos: number; node: Node }
 
 const GROUP_ICON: Record<Kind, IconName> = {
-  database: "database", table: "table", view: "view", procedure: "procedure", function: "function", trigger: "trigger", event: "event", column: "column",
+  database: "database", table: "table", view: "view", procedure: "procedure", function: "function", trigger: "trigger", event: "event", sequence: "sequence", type: "type", extension: "extension", column: "column",
 };
 
 function Chev({ open, onClick }: { open: boolean; onClick?: (e: React.MouseEvent) => void }) {
@@ -265,6 +268,7 @@ const DbBranch = memo(function DbBranch(props: TreeProps & {
                         <Icon name={GROUP_ICON[g.kind]} className={`ico-${g.kind}`} />
                         <span className="name"><Highlight text={n.name} terms={props.terms} /></span>
                         {n.parent && <span className="dim"> · {n.parent}</span>}
+                        {dbStats?.[n.name]?.kind && isTable && <span className="dim"> · {dbStats[n.name].kind!.replace(" view", "")}</span>}
                         {isTable && <TableSize stat={dbStats?.[n.name]} />}
                         {isTable && (
                           <button className={`lock-btn ${isLocked ? "on" : ""}`} aria-pressed={isLocked}

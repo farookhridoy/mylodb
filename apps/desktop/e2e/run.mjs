@@ -182,6 +182,7 @@ ok("cmd-click on a foreign key opens the referenced row");
 await page.click(".qtab:has-text('orders')");
 await page.waitForSelector("table.dg");
 await page.selectOption(".dg-toolbar select[title='Rows per page']", "100");
+await settle(); // the reload clears the selected cell when it lands
 assert.equal(await page.locator("button[title='Next page']").isDisabled(), true);
 ok("pager disables Next when there is no more data");
 

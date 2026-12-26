@@ -14,6 +14,7 @@
 * PostgreSQL: the preview of a change no longer offers the foreign key switch, whose statement only MySQL knows, and a run that fails says that nothing was changed.
 * PostgreSQL: the process list tells the server's own background processes apart: they are hidden with the idle sessions, never marked slow, and cannot be stopped.
 * PostgreSQL: the server address was shown with a network suffix (`127.0.0.1/32`), several texts said *database* for a schema, and Maintenance and Import CSV now start on the selected schema or database.
+* PostgreSQL: reading the object list could crash when a function was dropped by someone else at that moment, and dropping a materialized view from the Structure page failed.
 * The boxes of Data search, Compare schemas and the query builder have room between them again, and the charts no longer say "does not report" before the first sample.
 
 PostgreSQL, parts two, three and four.
@@ -29,6 +30,7 @@ PostgreSQL, parts two, three and four.
 * **Schemas and Structure pages**: create, rename and drop schemas, and copy, empty, drop, rename, prefix, vacuum and analyze tables, each previewed first. The Home page works too.
 * **Faster paging**: a table with a primary key of integers, text, dates or UUIDs is paged by key position, so a page far into a very large table is as fast as the first.
 * **SQL editor**: PostgreSQL colouring and keywords, and **Format** works.
+* **Sequences, types and extensions** in the browser, with their definitions, *Drop* and templates for new ones. **Materialized views** are marked, and *Refresh its data* fills them again, without locking readers when the view has a unique index.
 * **Properties** and **Diagram** views of a table: columns, constraints with their rules, indexes, keys in both directions, triggers, partitions, sizes and scan counts, and a script that makes the table again. Also for views and materialized views.
 * The **Data dictionary**, the **Info** tab and the sizes in the tree work on PostgreSQL.
 * **Profile**: the time of each step of a SELECT on its own, with the blocks and rows it went through.

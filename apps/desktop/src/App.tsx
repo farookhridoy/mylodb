@@ -87,7 +87,7 @@ const FILTER_SCOPE_KEY = "mylodb.filterScope";
 const loadFilterScope = (): FilterScope => { try { return { ...DEFAULT_SCOPE, ...JSON.parse(localStorage.getItem(FILTER_SCOPE_KEY) ?? "{}") }; } catch { return DEFAULT_SCOPE; } };
 const scopeKinds = (f: FilterScope): Kind[] => [
   ...(f.tables ? ["table" as Kind] : []), ...(f.views ? ["view" as Kind] : []), ...(f.routines ? ["procedure" as Kind, "function" as Kind] : []),
-  ...(f.triggers ? ["trigger" as Kind] : []), ...(f.events ? ["event" as Kind] : []), ...(f.columns ? ["column" as Kind] : []),
+  ...(f.triggers ? ["trigger" as Kind] : []), ...(f.events ? ["event" as Kind] : []), ...(f.types ? ["sequence" as Kind, "type" as Kind, "extension" as Kind] : []), ...(f.columns ? ["column" as Kind] : []),
 ];
 const FORMAT_KEY = "mylodb.formatOptions";
 const DEFAULT_FORMAT: FormatOptions = { indent: { style: "spaces", width: 2 }, keyword_case: "upper", lines_between_statements: 1 };
@@ -101,7 +101,14 @@ let counter = 0;
 const uid = () => `${Date.now().toString(36)}-${counter++}`;
 const newTab = (n: number, sql = "", database: string | null = null): QueryTab => ({ id: uid(), title: `Query ${n}`, sql, database });
 const quote = quoteIdent;
-const PG_TEMPLATES: Record<"view" | "function" | "procedure" | "trigger", (s: string) => string> = {
+const PG_NEW = ["view", "materialized view", "function", "procedure", "trigger", "sequence", "enum type", "domain", "extension"] as const;
+const PG_NEW_ICON: Record<(typeof PG_NEW)[number], IconName> = { view: "view", "materialized view": "view", function: "function", procedure: "procedure", trigger: "trigger", sequence: "sequence", "enum type": "type", domain: "type", extension: "extension" };
+const PG_TEMPLATES: Record<(typeof PG_NEW)[number], (s: string) => string> = {
+  "materialized view": (s) => `CREATE MATERIALIZED VIEW ${quote(s)}.new_view AS\nSELECT 1 AS id;\n\n-- With a unique index the view can still be read while its data is refreshed:\n-- CREATE UNIQUE INDEX ON ${quote(s)}.new_view (id);\n`,
+  sequence: (s) => `CREATE SEQUENCE ${quote(s)}.new_sequence\n  AS bigint INCREMENT BY 1 START WITH 1;\n`,
+  "enum type": (s) => `CREATE TYPE ${quote(s)}.new_type AS ENUM (\n  'first',\n  'second'\n);\n`,
+  domain: (s) => `CREATE DOMAIN ${quote(s)}.new_domain AS text\n  CHECK (VALUE <> '');\n`,
+  extension: (s) => `-- What this server can install:\nSELECT name, default_version, installed_version, comment FROM pg_available_extensions ORDER BY name;\n\n-- CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ${quote(s)};\n`,
   view: (s) => `CREATE VIEW ${quote(s)}.new_view AS\nSELECT 1 AS id;\n`,
   function: (s) => `CREATE OR REPLACE FUNCTION ${quote(s)}.new_function(a integer)\nRETURNS integer\nLANGUAGE plpgsql\nAS $$\nBEGIN\n  RETURN a + 1;\nEND\n$$;\n`,
   procedure: (s) => `CREATE OR REPLACE PROCEDURE ${quote(s)}.new_procedure(id integer)\nLANGUAGE plpgsql\nAS $$\nBEGIN\n  RAISE NOTICE '%', id;\nEND\n$$;\n`,
@@ -1016,7 +1023,7 @@ export default function App() {
 
   // ---- views, routines, triggers, events ----
   const KIND_WORD: Record<string, string> = { view: "VIEW", procedure: "PROCEDURE", function: "FUNCTION", trigger: "TRIGGER", event: "EVENT" };
-  const KIND_LABEL: Record<string, string> = { view: "view", procedure: "procedure", function: "function", trigger: "trigger", event: "event" };
+  const KIND_LABEL: Record<string, string> = { view: "view", procedure: "procedure", function: "function", trigger: "trigger", event: "event", sequence: "sequence", type: "type", extension: "extension" };
 
   /// A script that recreates the object: a DROP followed by the server's own CREATE, with DELIMITER where the body needs it.
   const definitionScript = (kind: Kind, d: string, name: string, ddl: string) => {
@@ -1033,6 +1040,7 @@ export default function App() {
       addTab(definitionScript(kind, d, name, ddl), d, name);
     } catch (e) { setStatus(`Error: ${describeError(e)}`); }
   };
+  const refreshView = (d: string, name: string) => openPlan({ op: "refresh_view", db: d, name }, { title: `Refresh ${name}`, confirmLabel: "Refresh data", summary: `Runs the query of ${d}.${name} again and replaces its rows. With CONCURRENTLY the view can be read meanwhile; without it, it is locked until this is done (a unique index on the view makes CONCURRENTLY possible).` });
   const dropPgObject = (d: string, kind: Kind, name: string) => openPlan({ op: "drop_object", db: d, kind, name }, { title: `Drop ${KIND_LABEL[kind]} ${name}`, confirmLabel: `Drop ${KIND_LABEL[kind]}`, summary: `The ${KIND_LABEL[kind]} ${d}.${name} will be removed. Nothing that depends on it is dropped with it: the server refuses instead.` });
 
   const objectMenu = (e: React.MouseEvent, d: string, kind: Kind, name: string) => {
@@ -1044,6 +1052,7 @@ export default function App() {
         { label: "View Properties", icon: "properties", onClick: () => openTable(d, name, undefined, "properties") },
         { label: "Show / edit definition", icon: "sql", onClick: () => showDefinition(d, kind, name) },
         { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: name }) },
+        ...(meta.stats[d]?.[name]?.kind === "materialized view" ? [{ label: "Refresh its data…", icon: "refresh" as IconName, disabled: readOnly, onClick: () => refreshView(d, name) }] : []),
         { separator: true },
         { label: "Drop…", icon: "trash", danger: true, disabled: readOnly, onClick: () => dropPgObject(d, kind, name) },
         { separator: true },
@@ -1097,7 +1106,7 @@ export default function App() {
       if (d) items.push(
         { label: "Create", icon: "plus", children: [
           { label: "New table…", icon: "table", disabled: readOnly, onClick: () => openDesigner(d, null) },
-          ...(["view", "function", "procedure", "trigger"] as const).map((k) => ({ label: `New ${k}…`, icon: k as IconName, disabled: readOnly, onClick: () => addTab(PG_TEMPLATES[k](d), d, `New ${k}`) })),
+          ...PG_NEW.map((k) => ({ label: `New ${k}…`, icon: PG_NEW_ICON[k], disabled: readOnly, onClick: () => addTab(PG_TEMPLATES[k](d), d, `New ${k}`) })),
         ] },
         { label: "New query console", icon: "terminal", onClick: () => addTab("", d) },
         { separator: true },
@@ -1309,7 +1318,7 @@ export default function App() {
               <div className="popup-host">
                 <button className={`icon-btn filter-opts ${isDefaultScope(filterScope) ? "" : "on"}`} disabled={activeId === null} aria-expanded={filterMenu}
                         title="Choose what the filter searches (tables, views, columns…)" onClick={() => setFilterMenu((v) => !v)}><Icon name="filter" /></button>
-                {filterMenu && <FilterOptions scope={filterScope} onChange={setFilterScope} onClose={() => setFilterMenu(false)} />}
+                {filterMenu && <FilterOptions postgres={isPg} scope={filterScope} onChange={setFilterScope} onClose={() => setFilterMenu(false)} />}
               </div>
               <button className={`icon-btn ${treeSort === "size" ? "on" : ""}`} disabled={activeId === null} aria-pressed={treeSort === "size"} title={treeSort === "size" ? "Tables sorted by size, largest first (click for name order)" : "Sort tables by size"}
                 onClick={() => { const n = treeSort === "size" ? "name" : "size"; localStorage.setItem("mylodb.treeSort", n); setTreeSort(n); }}><Icon name="sort" /></button>

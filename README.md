@@ -154,6 +154,7 @@ npm run tauri dev                   # the app with hot reload
 npm run tauri build -- --bundles dmg   # an unsigned .dmg
 cargo test                          # from the repo root: unit tests and MySQL integration tests
 npm run e2e                         # UI tests (needs `npm run dev` running and CHROME_PATH set)
+npm run e2e:fast                    # the same suites, four at a time (JOBS=n to change)
 node scripts/screenshots.mjs        # regenerate docs/images
 ```
 

@@ -89,8 +89,10 @@ pub async fn find_usages(b: &PgBackend, schema: &str, table: &str, column: Optio
              FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_namespace n ON n.oid = k.connamespace WHERE k.conrelid = $1 AND k.contype = 'c' AND $2 <> 0 AND $2 = ANY(k.conkey::int4[])
              UNION ALL
              SELECT DISTINCT 'generated column', n.nspname::text, c.relname::text || '.' || a.attname::text, pg_catalog.pg_get_expr(f.adbin, f.adrelid)
-             FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_attrdef f ON f.oid = d.objid JOIN pg_catalog.pg_class c ON c.oid = f.adrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum
-             WHERE d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = $1 AND $2 <> 0 AND d.refobjsubid = $2 AND f.adnum <> $2 AND a.attgenerated <> ''
+             FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_attrdef f ON (d.classid = 'pg_catalog.pg_attrdef'::regclass AND f.oid = d.objid)
+                OR (d.classid = 'pg_catalog.pg_class'::regclass AND f.adrelid = d.objid AND f.adnum = d.objsubid) -- as recorded before version 15
+             JOIN pg_catalog.pg_class c ON c.oid = f.adrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum
+             WHERE d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = $1 AND $2 <> 0 AND d.refobjsubid = $2 AND f.adnum <> $2 AND a.attgenerated <> ''
              ORDER BY 1, 2, 3",
             &[&oid, &col],
         )

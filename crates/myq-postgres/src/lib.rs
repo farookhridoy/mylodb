@@ -24,6 +24,7 @@ mod split;
 pub use split::review;
 mod sync;
 mod tls;
+mod usages;
 
 pub use admin::{kill, maintain, process_list, schema_sizes, server_home, server_info, set_setting, settings, status, top_statements, Home};
 pub use backend::{probe, CancelToken, PgBackend, Probe, MAX_ROWS};
@@ -33,7 +34,8 @@ pub use copy::{copy_schema, CopiedSchema};
 pub use designer::{apply_ddl, ddl_statements, read_table_def};
 pub use dump::{dump, is_archive, restore, DumpContent, DumpFormat, DumpOptions, DumpResult, RestoreOptions, RestoreResult};
 pub use er::er_model;
-pub use explain::explain;
+pub use explain::{estimate_rows, explain};
+pub use usages::find_usages;
 pub use profile::profile;
 pub use search::search_schema;
 pub use sync::{apply_sync, continue_numbering, primary_key, read_table};

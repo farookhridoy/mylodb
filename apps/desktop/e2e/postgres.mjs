@@ -324,7 +324,19 @@ await page.click(".ctx >> text=Refresh its data…");
 await page.waitForSelector(".preview-dialog .preview-sql:has-text('REFRESH MATERIALIZED VIEW')");
 await page.click("button:text-is('Refresh data')");
 await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "run_plan" && c.args.statements[0].startsWith("REFRESH")));
+await page.click(".preview-dialog button:text-is('Done')");
 ok("sequences, types and extensions are browsed, and a materialized view is refreshed");
+
+// where a table is used, with what PostgreSQL does on a rename
+await page.locator(".row-item.leaf:has-text('orders')").first().click({ button: "right" });
+await page.click(".ctx >> text=Where is it used…");
+await page.waitForSelector(".usages-dialog h4:has-text('trigger')");
+assert.match(await page.locator(".usages-dialog").innerText(), /PostgreSQL keeps views/);
+assert.equal((await calls("find_usages")).at(-1).table, "orders");
+await page.selectOption(".usages-dialog select", "total");
+await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "find_usages").at(-1).args.column === "total");
+await page.click(".usages-dialog button:text-is('Close')");
+ok("a table's uses are listed, and can be narrowed to a column");
 
 assert.deepEqual(errors, []);
 await browser.close();

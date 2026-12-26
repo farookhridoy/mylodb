@@ -962,6 +962,7 @@ export default function App() {
       { separator: true },
       { label: "Design table…", icon: "edit", onClick: () => openDesigner(d, t) },
       { label: "Compare data with another table…", icon: "transfer", onClick: () => openDataCompare({ db: d, table: t }) },
+      { label: "Where is it used…", icon: "search", onClick: async () => { await ensureColumns(d); setUsages({ db: d, table: t }); } },
       { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: t }) },
       { label: "Read data in SQL console", icon: "terminal", onClick: () => selectInEditor(d, t) },
       { label: lockedTable === t && selectedDb === d ? "Unlock the filter" : "Lock the filter to this table", icon: "filter", onClick: () => (lockedTable === t && selectedDb === d ? unlock() : lockTable(d, t)) },
@@ -1051,6 +1052,7 @@ export default function App() {
         { label: "View Data", icon: "grid", onClick: () => openTable(d, name, undefined, "data") },
         { label: "View Properties", icon: "properties", onClick: () => openTable(d, name, undefined, "properties") },
         { label: "Show / edit definition", icon: "sql", onClick: () => showDefinition(d, kind, name) },
+        { label: "Where is it used…", icon: "search", onClick: async () => { await ensureColumns(d); setUsages({ db: d, table: name }); } },
         { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: name }) },
         ...(meta.stats[d]?.[name]?.kind === "materialized view" ? [{ label: "Refresh its data…", icon: "refresh" as IconName, disabled: readOnly, onClick: () => refreshView(d, name) }] : []),
         { separator: true },
@@ -1633,7 +1635,7 @@ export default function App() {
         <CopyDatabaseDialog postgres={isPg} connections={connections.filter((c) => c.id !== null && openIds.includes(c.id))} sourceId={activeId} sourceDb={copyDb.db} onClose={() => setCopyDb(null)} onDone={(m) => { setStatus(m); reloadIndex(); }} />
       )}
       {usages && activeId !== null && (
-        <UsagesDialog connectionId={activeId} db={usages.db} table={usages.table} columns={index.filter((n) => n.kind === "column" && n.database === usages.db && n.parent === usages.table).map((n) => n.name)} onClose={() => setUsages(null)} />
+        <UsagesDialog postgres={isPg} connectionId={activeId} db={usages.db} table={usages.table} columns={index.filter((n) => n.kind === "column" && n.database === usages.db && n.parent === usages.table).map((n) => n.name)} onClose={() => setUsages(null)} />
       )}
       {typeConfirm && <TypeConfirmDialog {...typeConfirm} />}
       {scriptPreview && activeId !== null && (

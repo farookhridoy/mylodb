@@ -4,7 +4,7 @@ import { api, syncApi, plainError, adminApi, queryApi, type Cells, type ColumnDe
 interface Side { conn: number; db: string; table: string }
 
 /** Pick a connection, a database and a table. Lists are read from the server when the choice changes. */
-function Picker({ label, side, set, conns }: { label: string; side: Side; set(s: Side): void; conns: SavedConnection[] }) {
+function Picker({ label, side, set, conns, postgres }: { postgres?: boolean; label: string; side: Side; set(s: Side): void; conns: SavedConnection[] }) {
   const [dbs, setDbs] = useState<string[]>([]);
   const [tables, setTables] = useState<string[]>([]);
   useEffect(() => { queryApi.databases(side.conn).then(setDbs).catch(() => setDbs([])); }, [side.conn]);
@@ -16,7 +16,7 @@ function Picker({ label, side, set, conns }: { label: string; side: Side; set(s:
     <fieldset className="dc-side"><legend>{label}</legend>
       <label>Connection<select value={side.conn} onChange={(e) => set({ conn: Number(e.target.value), db: "", table: "" })} aria-label={`${label} connection`}>
         {conns.map((c) => <option key={c.id} value={c.id!}>{c.name}</option>)}</select></label>
-      <label>Database<select value={side.db} onChange={(e) => set({ ...side, db: e.target.value, table: "" })} aria-label={`${label} database`}>
+      <label>{postgres ? "Schema" : "Database"}<select value={side.db} onChange={(e) => set({ ...side, db: e.target.value, table: "" })} aria-label={`${label} database`}>
         <option value="">(choose)</option>{dbs.map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
       <label>Table<select value={side.table} onChange={(e) => set({ ...side, table: e.target.value })} aria-label={`${label} table`}>
         <option value="">(choose)</option>{tables.map((t) => <option key={t} value={t}>{t}</option>)}</select></label>
@@ -39,7 +39,7 @@ function Sample({ title, columns, rows, empty }: { title: string; columns: strin
 }
 
 /** Compare the rows of two tables (by primary key) and make the target match the source. */
-export default function DataComparePage(props: { connections: SavedConnection[]; activeId: number; preset?: { db: string; table: string }; onStatus(msg: string): void; onChanged(): void }) {
+export default function DataComparePage(props: { postgres?: boolean; connections: SavedConnection[]; activeId: number; preset?: { db: string; table: string }; onStatus(msg: string): void; onChanged(): void }) {
   const first = props.connections.find((c) => c.id === props.activeId) ?? props.connections[0];
   const other = props.connections.find((c) => c.id !== first?.id) ?? first;
   const [source, setSource] = useState<Side>({ conn: first?.id ?? 0, db: props.preset?.db ?? "", table: props.preset?.table ?? "" });
@@ -91,8 +91,8 @@ export default function DataComparePage(props: { connections: SavedConnection[];
 
   return (
     <div className="datacompare">
-      <p className="dim small">Compares the rows of two tables on a key and writes the statements that make the <b>target</b> match the <b>source</b>. MySQL and MariaDB. Both tables are read into memory (up to a million rows each): narrow it with a condition for bigger ones.</p>
-      <div className="dc-pair"><Picker label="Source" side={source} set={setSource} conns={props.connections} /><Picker label="Target" side={target} set={setTarget} conns={props.connections} /></div>
+      <p className="dim small">Compares the rows of two tables on a key and writes the statements that make the <b>target</b> match the <b>source</b>. The two connections must be of the same kind{props.postgres ? " (PostgreSQL)" : ""}. Both tables are read into memory (up to a million rows each): narrow it with a condition for bigger ones.</p>
+      <div className="dc-pair"><Picker postgres={props.postgres} label="Source" side={source} set={setSource} conns={props.connections} /><Picker postgres={props.postgres} label="Target" side={target} set={setTarget} conns={props.connections} /></div>
       <fieldset className="dc-opts"><legend>Compare on</legend>
         <div className="dc-key">{columns.length === 0 ? <span className="dim small">Choose the source table.</span> : columns.map((c) => (
           <label key={c.name} className="check"><input type="checkbox" checked={key.includes(c.name)} onChange={(e) => setKey(e.target.checked ? [...key, c.name] : key.filter((k) => k !== c.name))} /> {c.name}{c.key === "PRI" ? " (primary key)" : ""}</label>))}</div>
@@ -138,7 +138,7 @@ export default function DataComparePage(props: { connections: SavedConnection[];
           <div className="dialog" role="dialog" aria-label="Make the target match" onMouseDown={(e) => e.stopPropagation()}>
             <h3>Change {target.db}.{target.table}?</h3>
             <p>{res.only_source_count} row(s) inserted, {res.changed_count} updated{del ? `, ${res.only_target_count} deleted` : ""}, in <b>{props.connections.find((c) => c.id === target.conn)?.name}</b>. It runs in one transaction: if anything fails, nothing changes.</p>
-            <label className="check"><input type="checkbox" checked={noFk} onChange={(e) => setNoFk(e.target.checked)} /> Switch off foreign key checks while it runs</label>
+            <label className="check"><input type="checkbox" checked={noFk} onChange={(e) => setNoFk(e.target.checked)} /> Switch off foreign key checks while it runs{props.postgres ? " (needs a superuser; triggers are off too)" : ""}</label>
             {needWord && <label>This is a production connection. Type <b>{target.table}</b> to continue<input value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus /></label>}
             <div className="actions"><button onClick={() => setConfirm(false)} disabled={busy}>Cancel</button><button className="primary" onClick={apply} disabled={busy || (needWord && typed !== target.table)}>{busy ? "Applying…" : "Apply changes"}</button></div>
           </div>

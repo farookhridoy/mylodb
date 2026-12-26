@@ -169,7 +169,7 @@ pub(crate) async fn read_meta(c: &Client, schema: &str, table: &str, writable: b
     Ok(PgMeta { meta: TableMeta { database: schema.into(), table: table.into(), is_view, columns, primary_key, row_key, foreign_keys, read_only_reason }, casts })
 }
 
-fn like_escape(s: &str) -> String {
+pub(crate) fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 

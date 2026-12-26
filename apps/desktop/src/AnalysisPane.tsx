@@ -96,7 +96,7 @@ function ExplainView({ a }: { a: Extract<Analysis, { kind: "explain" | "analyze"
   );
 }
 
-function ProfileView({ a }: { a: Extract<Analysis, { kind: "profile" }> }) {
+function ProfileView({ a, postgres }: { a: Extract<Analysis, { kind: "profile" }>; postgres?: boolean }) {
   const d = a.data!;
   const max = Math.max(...d.stages.map((s) => s.ms), 0.0001);
   const total = d.stages.reduce((n, s) => n + s.ms, 0);
@@ -114,7 +114,7 @@ function ProfileView({ a }: { a: Extract<Analysis, { kind: "profile" }> }) {
       </div>
       <div className="profile-cols">
         <section>
-          <h4>Stages</h4>
+          <h4>{postgres ? "Steps, each with its own time" : "Stages"}</h4>
           {d.stages.length === 0 ? <div className="dim small">{d.stages_note ?? "No stage timings available."}</div> : (
             <table className="stages">
               <tbody>
@@ -132,32 +132,32 @@ function ProfileView({ a }: { a: Extract<Analysis, { kind: "profile" }> }) {
         </section>
         <section>
           <h4>Work done by the statement</h4>
-          {d.counters.length === 0 ? <div className="dim small">No rows were read from tables.</div> : (
+          {d.counters.length === 0 ? <div className="dim small">Nothing was read from tables.</div> : (
             <table className="counters">
               <tbody>
                 {d.counters.map((c) => (
-                  <tr key={c.name} className={/tmp_disk|full_join|Select_scan|merge_passes/.test(c.name) ? "warn" : ""}>
+                  <tr key={c.name} className={/tmp_disk|full_join|Select_scan|merge_passes|used the disk/.test(c.name) ? "warn" : ""}>
                     <td>{c.name}</td><td className="num">{c.value.toLocaleString()}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
-          <p className="dim small">Counters are the difference in this connection's session status around the statement.</p>
+          <p className="dim small">{postgres ? "Measured by the server while it ran the statement (EXPLAIN ANALYZE). A block is usually 8 kB. The rows are not sent to MyLoDB, so sending them is not counted." : "Counters are the difference in this connection's session status around the statement."}</p>
         </section>
       </div>
     </div>
   );
 }
 
-export default function AnalysisPane({ a }: { a: Analysis }) {
+export default function AnalysisPane({ a, postgres }: { a: Analysis; postgres?: boolean }) {
   const title = a.kind === "profile" ? "Profile" : a.kind === "analyze" ? "Explain Analyze" : "Explain";
   return (
     <div className="analysis-wrap">
       <div className="analysis-head"><b>{title}</b> <code className="dim">{a.sql.length > 140 ? a.sql.slice(0, 140) + "…" : a.sql}</code></div>
       {a.running && <div className="empty">{a.kind === "profile" ? "Profiling…" : a.kind === "analyze" ? "Running the query to time it…" : "Explaining…"}</div>}
       {a.error && <div className="error">{a.error}</div>}
-      {!a.running && a.data && (a.kind === "profile" ? <ProfileView a={a as Extract<Analysis, { kind: "profile" }>} /> : <ExplainView a={a as Extract<Analysis, { kind: "explain" | "analyze" }>} />)}
+      {!a.running && a.data && (a.kind === "profile" ? <ProfileView a={a as Extract<Analysis, { kind: "profile" }>} postgres={postgres} /> : <ExplainView a={a as Extract<Analysis, { kind: "explain" | "analyze" }>} />)}
     </div>
   );
 }

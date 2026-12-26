@@ -419,6 +419,9 @@ async fn index_advice(state: tauri::State<'_, AppState>, id: i64, db: String) ->
 /// Every table of a database with its columns and every foreign key, for the ER diagram.
 #[tauri::command]
 async fn er_model(state: tauri::State<'_, AppState>, id: i64, db: String) -> Result<myq_driver::ErModel, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::er_model(&pg, &db).await;
+    }
     myq_driver::er_model(&session_pool(&state, id)?, &db).await.map_err(err)
 }
 
@@ -435,6 +438,10 @@ fn build_query(state: tauri::State<AppState>, id: i64, spec: myq_schema::builder
 async fn schema_compare(state: tauri::State<'_, AppState>, source_id: i64, source_db: String, target_id: i64, target_db: String) -> Result<SchemaCompareResult, String> {
     if source_id == target_id && source_db == target_db {
         return Err("choose two different databases".into());
+    }
+    if let Some((source, target)) = pg_pair(&state, source_id, target_id)? {
+        let (diff, warnings) = myq_postgres::compare_schemas(&source, &source_db, &target, &target_db).await?;
+        return Ok(SchemaCompareResult { diff, warnings });
     }
     let (source, mut warnings) = read_defs(&state, source_id, &source_db).await?;
     let (target, w2) = read_defs(&state, target_id, &target_db).await?;
@@ -783,6 +790,15 @@ fn pg_of(state: &tauri::State<'_, AppState>, id: i64) -> Option<myq_postgres::Pg
     match state.sessions.lock().unwrap().get(&id).map(|s| &s.engine) {
         Some(Engine::Postgres(b)) => Some(b.clone()),
         _ => None,
+    }
+}
+
+/// Both connections when they are PostgreSQL, `None` when neither is. One of each cannot be compared or copied.
+fn pg_pair(state: &tauri::State<'_, AppState>, source: i64, target: i64) -> Result<Option<(myq_postgres::PgBackend, myq_postgres::PgBackend)>, String> {
+    match (pg_of(state, source), pg_of(state, target)) {
+        (Some(a), Some(b)) => Ok(Some((a, b))),
+        (None, None) => Ok(None),
+        _ => Err("Both connections must be of the same kind: PostgreSQL cannot be compared with, or copied to, another engine.".into()),
     }
 }
 
@@ -1362,6 +1378,15 @@ impl Drop for JobGuard<'_> {
 /// cancel also stops the statement that is running, and what was found so far is returned.
 #[tauri::command]
 async fn search_data(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: i64, job_id: String, db: String, request: myq_data::SearchRequest) -> Result<myq_data::SearchResult, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        let token = std::sync::Arc::new(myq_postgres::CancelToken::new());
+        state.pg_runs.lock().unwrap().insert(job_id.clone(), token.clone());
+        let mut tick = job_progress(app, job_id.clone());
+        let mut progress = |done: usize, total: usize| tick(myq_transfer::Progress { phase: "Searching".into(), done: done as u64, total: Some(total as u64), message: String::new() });
+        let result = myq_postgres::search_schema(&pg, &db, &request, &token, &mut progress).await;
+        state.pg_runs.lock().unwrap().remove(&job_id);
+        return result;
+    }
     let mut c = conn_for(&state, id).await?;
     let guard = JobGuard::start(&state, &job_id);
     state.running.lock().unwrap().insert(job_id.clone(), (id, c.id()));
@@ -1615,20 +1640,36 @@ const SAMPLE: usize = 100;
 async fn data_diff(state: &tauri::State<'_, AppState>, r: &DataCompareRequest) -> Result<(myq_transfer::Diff, Vec<String>, Vec<String>), String> {
     for id in [r.source_id, r.target_id] {
         if sqlite_file(state, id).is_some() {
-            return Err("Comparing data needs MySQL or MariaDB connections on both sides.".into());
+            return Err("Comparing data is not available for SQLite files.".into());
         }
     }
-    let mut a = conn_for(state, r.source_id).await?;
-    let mut b = conn_for(state, r.target_id).await?;
-    let key = if r.key.is_empty() { myq_transfer::primary_key(&mut a, &r.source_db, &r.source_table).await.map_err(err)? } else { r.key.clone() };
-    if key.is_empty() {
-        return Err(format!("{}.{} has no primary key. Choose the column(s) that identify a row.", r.source_db, r.source_table));
-    }
-    let source = myq_transfer::read_table(&mut a, &r.source_db, &r.source_table, r.where_sql.as_deref()).await.map_err(err)?;
-    let target = myq_transfer::read_table(&mut b, &r.target_db, &r.target_table, r.where_sql.as_deref()).await.map_err(err)?;
+    let no_key = || format!("{}.{} has no primary key. Choose the column(s) that identify a row.", r.source_db, r.source_table);
+    let pair = pg_pair(state, r.source_id, r.target_id)?;
+    let (key, source, target) = if let Some((a, b)) = &pair {
+        let key = if r.key.is_empty() { myq_postgres::primary_key(a, &r.source_db, &r.source_table).await? } else { r.key.clone() };
+        if key.is_empty() {
+            return Err(no_key());
+        }
+        let source = myq_postgres::read_table(a, &r.source_db, &r.source_table, r.where_sql.as_deref()).await?;
+        (key, source, myq_postgres::read_table(b, &r.target_db, &r.target_table, r.where_sql.as_deref()).await?)
+    } else {
+        let mut a = conn_for(state, r.source_id).await?;
+        let mut b = conn_for(state, r.target_id).await?;
+        let key = if r.key.is_empty() { myq_transfer::primary_key(&mut a, &r.source_db, &r.source_table).await.map_err(err)? } else { r.key.clone() };
+        if key.is_empty() {
+            return Err(no_key());
+        }
+        let source = myq_transfer::read_table(&mut a, &r.source_db, &r.source_table, r.where_sql.as_deref()).await.map_err(err)?;
+        (key, source, myq_transfer::read_table(&mut b, &r.target_db, &r.target_table, r.where_sql.as_deref()).await.map_err(err)?)
+    };
     let skipped: Vec<String> = source.cols.iter().filter(|c| !target.cols.iter().any(|t| t.name.eq_ignore_ascii_case(&c.name))).map(|c| c.name.clone()).chain(target.cols.iter().filter(|c| !source.cols.iter().any(|s| s.name.eq_ignore_ascii_case(&c.name))).map(|c| c.name.clone())).collect();
     let diff = myq_transfer::diff_tables(&source, &target, &key).map_err(err)?;
-    let statements = myq_transfer::sync_statements(&diff, &format!("{}.{}", myq_core::q(&r.target_db), myq_core::q(&r.target_table)), myq_transfer::SyncOptions { delete_extra: r.delete_extra, ..Default::default() });
+    let dialect: &dyn myq_core::Dialect = if pair.is_some() { &myq_core::Postgres } else { &myq_core::MySql };
+    let name = format!("{}.{}", dialect.quote_ident(&r.target_db), dialect.quote_ident(&r.target_table));
+    let mut statements = myq_transfer::sync_statements(&diff, &name, myq_transfer::SyncOptions { delete_extra: r.delete_extra, postgres: pair.is_some(), ..Default::default() });
+    if let (Some((_, target)), false) = (&pair, diff.only_source.is_empty()) {
+        statements.extend(myq_postgres::continue_numbering(target, &r.target_db, &r.target_table).await?);
+    }
     Ok((diff, statements, skipped))
 }
 
@@ -1667,12 +1708,16 @@ async fn data_sync_apply(state: tauri::State<'_, AppState>, request: DataCompare
     if statements.is_empty() {
         return Ok(SyncApplied { statements: 0, inserted: 0, updated: 0, deleted: 0 });
     }
-    let mut c = conn_for(&state, request.target_id).await?;
-    let result = myq_transfer::apply_sync(&mut c, &statements, disable_fk_checks).await;
+    let result = if let Some(pg) = pg_of(&state, request.target_id) {
+        myq_postgres::apply_sync(&pg, &statements, disable_fk_checks).await
+    } else {
+        let mut c = conn_for(&state, request.target_id).await?;
+        myq_transfer::apply_sync(&mut c, &statements, disable_fk_checks).await.map_err(err)
+    };
     let deleted = if request.delete_extra { d.only_target.len() } else { 0 };
     let label = format!("DATA SYNC {}.{} from {}.{}: {} inserted, {} updated, {} deleted\n{}", request.target_db, request.target_table, request.source_db, request.source_table, d.only_source.len(), d.changed.len(), deleted, statements.iter().take(20).cloned().collect::<Vec<_>>().join(";\n"));
     let _ = state.record(request.target_id, &label, 0, result.is_ok());
-    let n = result.map_err(err)?;
+    let n = result?;
     Ok(SyncApplied { statements: n, inserted: d.only_source.len(), updated: d.changed.len(), deleted })
 }
 
@@ -1685,20 +1730,42 @@ struct CopySummary {
     elapsed_ms: u64,
 }
 
+/// A temporary folder for the dump of a copy, which only this user can read. The caller removes it.
+fn copy_folder(job_id: &str) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("mylodb_copy_{}_{}", std::process::id(), job_id.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|e| format!("cannot use the folder {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 /// Copy `source_db` of one connection into `target_db` of another (or the same) connection, as a job: a dump into a temporary
 /// folder, then the dump run on the target. A table of the same name in the target is replaced.
 #[tauri::command]
 async fn copy_database(app: tauri::AppHandle, state: tauri::State<'_, AppState>, job_id: String, source_id: i64, source_db: String, target_id: i64, target_db: String, with_data: bool) -> Result<CopySummary, String> {
     guard_writable(&state, target_id, "copying a database into it")?;
-    if source_id == target_id && source_db.eq_ignore_ascii_case(&target_db) {
-        return Err("The source and the target are the same database.".into());
-    }
     if target_db.trim().is_empty() {
         return Err("Name the database to copy into.".into());
     }
+    if let Some((from, into)) = pg_pair(&state, source_id, target_id)? {
+        let started = std::time::Instant::now();
+        let guard = JobGuard::start(&state, &job_id);
+        let dir = copy_folder(&job_id)?;
+        let mut line = pg_lines(app, job_id.clone(), "Copying");
+        let done = myq_postgres::copy_schema(&from, &source_db, &into, &target_db, with_data, &dir, &guard.flag, &mut line).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = state.record(target_id, &format!("COPY SCHEMA {source_db} -> {target_db}"), started.elapsed().as_millis() as u64, done.is_ok());
+        let done = done?;
+        let _ = reindex(&state, target_id).await;
+        return Ok(CopySummary { tables: done.tables, rows: done.rows, statements: 0, warnings: done.warnings, elapsed_ms: started.elapsed().as_millis() as u64 });
+    }
+    if source_id == target_id && source_db.eq_ignore_ascii_case(&target_db) {
+        return Err("The source and the target are the same database.".into());
+    }
     for id in [source_id, target_id] {
         if sqlite_file(&state, id).is_some() {
-            return Err("Copying a database needs MySQL or MariaDB connections.".into());
+            return Err("Copying a database is not available for SQLite files.".into());
         }
     }
     let started = std::time::Instant::now();
@@ -1707,8 +1774,7 @@ async fn copy_database(app: tauri::AppHandle, state: tauri::State<'_, AppState>,
     let mut dst = conn_for(&state, target_id).await?;
     // the target database: made like the source's (character set and collation) when it is not there yet
     myq_transfer::create_database_like(&mut src, &mut dst, &source_db, &target_db).await.map_err(err)?;
-    let dir = std::env::temp_dir().join(format!("mylodb_copy_{}", job_id.replace(|c: char| !c.is_ascii_alphanumeric(), "_")));
-    std::fs::create_dir_all(&dir).map_err(err)?;
+    let dir = copy_folder(&job_id)?;
     let cleanup = |dir: &std::path::Path| { let _ = std::fs::remove_dir_all(dir); };
     let options: myq_transfer::BackupOptions = serde_json::from_value(serde_json::json!({
         "databases": [{ "name": source_db }], "data": with_data, "create_database": false, "drop_if_exists": true, "compress": false, "file_per_table": false,
@@ -1912,13 +1978,25 @@ async fn run_import(state: &tauri::State<'_, AppState>, job: &schedule::Schedule
         return Ok((format!("{file}: not changed since the last import, nothing done"), None));
     }
     if sqlite_file(state, id).is_some() {
-        return Err("Imports are available for MySQL and MariaDB connections.".into());
+        return Err("Scheduled imports are not available for SQLite files.".into());
     }
     let database = job.databases.first().ok_or("choose a database")?.clone();
-    let mut c = conn_for(state, id).await?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let started = std::time::Instant::now();
+    let pg = pg_of(state, id);
+    if let (Some(pg), true) = (&pg, schedule::is_script(&job.source)) {
+        if !job.source.trim().to_ascii_lowercase().ends_with(".sql") {
+            return Err("For PostgreSQL, choose a .sql script (a .zip of scripts is for MySQL and MariaDB).".into());
+        }
+        let options = myq_postgres::RestoreOptions { single_transaction: true, schema: Some(database.clone()), ..Default::default() };
+        let run = myq_postgres::restore(pg, path, &options, &cancel, &mut |_: &str| {}).await;
+        let _ = state.record(id, &format!("RUN {}", job.source), started.elapsed().as_millis() as u64, run.is_ok());
+        let _ = reindex(state, id).await;
+        run.map_err(|e| format!("{file}: nothing was changed. {e}"))?;
+        return Ok((format!("{file}: run in {:.1} s", started.elapsed().as_secs_f64()), Some(signature)));
+    }
     let message = if schedule::is_script(&job.source) {
+        let mut c = conn_for(state, id).await?;
         let options = myq_transfer::RunOptions { stop_on_error: true, disable_fk_checks: false, database: Some(database.clone()) };
         let run = myq_transfer::run_source(&mut c, path, &options, &mut |_p: myq_transfer::Progress| {}, &cancel).await.map_err(err);
         let _ = state.record(id, &format!("RESTORE {}", job.source), started.elapsed().as_millis() as u64, matches!(&run, Ok(r) if r.failed == 0));
@@ -1930,7 +2008,21 @@ async fn run_import(state: &tauri::State<'_, AppState>, job: &schedule::Schedule
         format!("{file}: {} statement(s) run in {:.1} s", run.statements, started.elapsed().as_secs_f64())
     } else {
         let mode: myq_transfer::ImportMode = serde_json::from_value(serde_json::json!(job.mode)).map_err(err)?;
-        let done = myq_transfer::import_file(&mut c, path, &database, &job.table, mode, job.replace_all, &mut |_p: myq_transfer::Progress| {}, &cancel).await.map_err(err);
+        let mut quiet = |_p: myq_transfer::Progress| {};
+        let done = if let Some(pg) = &pg {
+            async {
+                let ready = myq_transfer::ReadyFile::open(path).map_err(err)?;
+                // generated columns cannot be loaded
+                let columns: Vec<String> = pg.columns(&database, &job.table).await.map_err(err)?.into_iter().filter(|c| c.extra != "stored generated").map(|c| c.name).collect();
+                let (plan, skipped) = ready.plan(&database, &job.table, &columns, mode, job.replace_all).map_err(err)?;
+                let result = myq_postgres::import_csv(pg, ready.path(), &ready.format, &plan, &mut quiet, &cancel).await.map_err(err)?;
+                Ok(myq_transfer::AutoImport { result, skipped })
+            }
+            .await
+        } else {
+            let mut c = conn_for(state, id).await?;
+            myq_transfer::import_file(&mut c, path, &database, &job.table, mode, job.replace_all, &mut quiet, &cancel).await.map_err(err)
+        };
         let ok = matches!(&done, Ok(d) if !d.result.aborted);
         let replaced = if job.replace_all { " (replacing its rows)" } else { "" };
         let _ = state.record(id, &format!("LOAD DATA {} INTO {database}.{}{replaced}", job.source, job.table), started.elapsed().as_millis() as u64, ok);
@@ -2377,8 +2469,8 @@ fn ai_set_key(state: tauri::State<'_, AppState>, preset: String, key: String) ->
 /// Problems in the editor text found without running it (unclosed brackets or quotes, unknown tables and columns), for underlining.
 #[tauri::command]
 async fn diagnose_sql(state: tauri::State<'_, AppState>, id: i64, sql: String, database: Option<String>) -> Result<Vec<myq_sql::Diagnostic>, String> {
-    if matches!(session_engine(&state, id)?, Engine::Postgres(_)) {
-        return Ok(vec![]); // the checks read MySQL syntax and would underline correct PostgreSQL
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::diagnose(&pg, database.as_deref(), &sql).await; // the server's own parser; nothing runs
     }
     load_completion_data(&state, id, &sql, database.as_deref()).await?;
     let sessions = state.sessions.lock().unwrap();
@@ -2412,6 +2504,9 @@ async fn explain_query(state: tauri::State<'_, AppState>, id: i64, database: Opt
 
 #[tauri::command]
 async fn profile_query(state: tauri::State<'_, AppState>, id: i64, database: Option<String>, sql: String) -> Result<myq_profile::ProfileResult, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::profile(&pg, database.as_deref(), &sql).await;
+    }
     let mut c = conn_for(&state, id).await?;
     myq_profile::profile(&mut c, database.as_deref(), &sql).await.map_err(err)
 }

@@ -60,7 +60,7 @@ async fn applying_a_schema_comparison_makes_the_target_match_the_source() {
 
         let diff = compare(&defs(&mut c, &src).await, &src, &defs(&mut c, &tgt).await, &tgt)?;
         let kinds: Vec<(&str, ChangeKind)> = diff.changes.iter().map(|x| (x.table.as_str(), x.kind)).collect();
-        assert_eq!(kinds, [("old_log", ChangeKind::Removed), ("posts", ChangeKind::Added), ("users", ChangeKind::Changed)]);
+        assert_eq!(kinds, [("posts", ChangeKind::Added), ("users", ChangeKind::Changed), ("old_log", ChangeKind::Removed)]);
         assert_eq!(diff.identical, 1);
 
         // without the drop, apply: creates, alters, then the new table's foreign key

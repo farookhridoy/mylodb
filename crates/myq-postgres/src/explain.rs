@@ -44,7 +44,8 @@ fn walk(node: &Value, depth: usize, rows: &mut Vec<Vec<Option<String>>>, scans: 
     }
 }
 
-pub async fn explain(b: &PgBackend, schema: Option<&str>, sql: &str, analyze: bool) -> Result<ExplainResult, String> {
+/// The one statement in `sql`, if it may be explained (or, with `analyze`, run).
+fn explainable(sql: &str, analyze: bool) -> Result<String, String> {
     let statements = split(sql);
     let [statement] = statements.as_slice() else { return Err("explain one statement at a time".into()) };
     let first = statement.text.trim_start_matches('(').split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_ascii_uppercase();
@@ -52,15 +53,39 @@ pub async fn explain(b: &PgBackend, schema: Option<&str>, sql: &str, analyze: bo
         return Err("leave out EXPLAIN: the button adds it".into());
     }
     if analyze && !matches!(first.as_str(), "SELECT" | "WITH" | "TABLE" | "VALUES") {
-        return Err("Analyze runs the statement, so it is offered for SELECT only".into());
+        return Err("Analyze and Profile run the statement, so they are offered for SELECT only".into());
     }
+    Ok(statement.text.clone())
+}
+
+/// The measured plan of a SELECT, run in a read-only transaction that is rolled back.
+pub(crate) async fn measured_plan(b: &PgBackend, schema: Option<&str>, sql: &str) -> Result<Value, String> {
+    let query = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", explainable(sql, true)?);
+    let b = match schema.filter(|s| !s.is_empty()) {
+        Some(s) => b.with_schema(s),
+        None => b.clone(),
+    };
+    let client = b.reading().await.map_err(|e| e.0)?;
+    let outcome = async {
+        client.prepare(&query).await.map_err(|e| server_error(e).0)?;
+        let messages = client.simple_query(&query).await.map_err(|e| server_error(e).0)?;
+        let json = messages.iter().find_map(|m| match m { SimpleQueryMessage::Row(r) => r.get(0).map(str::to_string), _ => None }).ok_or_else(|| "the server returned no plan".to_string())?;
+        serde_json::from_str(&json).map_err(|e| format!("the plan could not be read: {e}"))
+    }
+    .await;
+    b.give_back(client).await;
+    outcome
+}
+
+pub async fn explain(b: &PgBackend, schema: Option<&str>, sql: &str, analyze: bool) -> Result<ExplainResult, String> {
+    let statement = explainable(sql, analyze)?;
     let client = b.reading().await.map_err(|e| e.0)?;
     let outcome = async {
         if let Some(s) = schema.filter(|s| !s.is_empty()) {
             client.batch_execute(&format!("SET LOCAL search_path TO {}, public", Postgres.quote_ident(s))).await.map_err(|e| server_error(e).0)?;
         }
         let options = if analyze { "ANALYZE, BUFFERS, FORMAT JSON" } else { "FORMAT JSON" };
-        let query = format!("EXPLAIN ({options}) {}", statement.text);
+        let query = format!("EXPLAIN ({options}) {statement}");
         // preparing refuses anything that is not exactly one statement
         client.prepare(&query).await.map_err(|e| server_error(e).0)?;
         let messages = client.simple_query(&query).await.map_err(|e| server_error(e).0)?;

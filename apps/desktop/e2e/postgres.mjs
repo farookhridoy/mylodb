@@ -85,13 +85,24 @@ ok("the schema menu creates objects from PostgreSQL templates");
 
 // Explain draws the PostgreSQL plan; Profile is not offered
 await page.evaluate(() => (window.__pgPlan = JSON.stringify([{ Plan: { "Node Type": "Aggregate", "Total Cost": 60, "Plan Rows": 1, Plans: [{ "Node Type": "Seq Scan", "Relation Name": "orders", "Total Cost": 50, "Plan Rows": 3000, Filter: "(id > 1)" }] } }])));
-assert.equal(await page.locator("button[title^='Run the SELECT and show stage timings']").count(), 0, "no Profile button");
 await page.click("button[title^='Explain the selected statement']");
 await page.waitForSelector(".plan-diagram");
 const plan = await page.locator(".plan-diagram").innerText();
 assert.match(plan, /Seq Scan on orders/);
 assert.match(plan, /reads every row/);
 ok("Explain shows the PostgreSQL plan as a diagram");
+
+// Profile, and mistakes underlined by the server's own parser
+await page.click("button[title^='Run the SELECT and show stage timings']");
+await page.waitForSelector(".analysis.profile");
+assert.match(await page.locator(".analysis.profile").innerText(), /Steps, each with its own time/);
+assert.match(await page.locator(".analysis.profile").innerText(), /EXPLAIN ANALYZE/);
+await page.evaluate(() => { window.__diag = [{ from: 0, to: 5, severity: "error", message: "syntax error at or near \"SELEC\"" }]; });
+await page.click(".cm-content");
+await page.keyboard.type(" ");
+await page.waitForSelector(".cm-lintRange-error");
+await page.evaluate(() => { window.__diag = []; });
+ok("Profile lists the steps and mistakes are underlined");
 
 // backup and restore
 await page.click("header.topbar button:has-text('Transfer')");
@@ -171,6 +182,48 @@ await page.click(".admin-page button:text-is('Create')");
 await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "build_plan" && c.args.op.op === "create_database"));
 assert.deepEqual((await calls("build_plan")).at(-1).op, { op: "create_database", name: "audit", collation: null });
 ok("the Schemas page creates a schema without a collation");
+
+// search, diagram, builder, compare and copy are reached from the schema's menu
+await page.click(".overlay button:text-is('Cancel')");
+const schemaMenu = async (entry) => {
+  await page.locator(".row-item:has-text('shop')").first().click({ button: "right" });
+  await page.click(`.ctx >> text=${entry}`);
+};
+await schemaMenu("Search data");
+await page.waitForSelector("h2:text-is('Data search')");
+await page.fill("input[placeholder='text or number']", "ann");
+await page.click(".admin-page button:text-is('Search')");
+await page.waitForSelector("table[aria-label='Matches']");
+assert.equal((await calls("search_data")).at(-1).request.needle, "ann");
+await schemaMenu("ER diagram");
+await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "er_model"));
+await schemaMenu("Query builder");
+await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "er_model").length > 1);
+assert.equal((await calls("table_overview")).length, 0, "no MySQL page is read for PostgreSQL");
+ok("data search, the diagram and the query builder open for a schema");
+
+await schemaMenu("Compare schemas");
+await page.waitForSelector("h2:text-is('Compare schemas')");
+assert.match(await page.locator(".admin-page:has(h2:text-is('Compare schemas'))").innerText(), /Source schema/);
+await page.locator(".row-item.leaf:has-text('orders')").first().click({ button: "right" });
+await page.click(".ctx >> text=Compare data with another table");
+await page.waitForSelector(".datacompare");
+assert.equal(await page.locator(".datacompare select[aria-label='Source table']").inputValue(), "orders");
+await schemaMenu("Copy this schema");
+await page.waitForSelector(".copydb-dialog");
+await page.fill("input[aria-label='Target schema name']", "shop");
+assert.equal(await page.locator(".copydb-dialog button.primary").isDisabled(), true, "not onto itself");
+await page.evaluate(() => { window.__alsoFull = "archive"; });
+await page.fill("input[aria-label='Target schema name']", "archive");
+await page.waitForSelector(".copydb-dialog .banner.bad:has-text('already holds')");
+assert.equal(await page.locator(".copydb-dialog button.primary").isDisabled(), true, "a schema that holds tables is never replaced");
+await page.fill("input[aria-label='Target schema name']", "shop_copy");
+await page.click(".copydb-dialog button.primary:text-is('Copy')");
+await page.waitForSelector(".copydb-dialog .banner.ok");
+const copied = (await calls("copy_database")).at(-1);
+assert.deepEqual([copied.sourceId, copied.sourceDb, copied.targetId, copied.targetDb, copied.withData], [8, "shop", 8, "shop_copy", true]);
+await page.click(".copydb-dialog button:text-is('Close')");
+ok("schemas and data are compared, and a schema is copied but never over another");
 
 assert.deepEqual(errors, []);
 await browser.close();

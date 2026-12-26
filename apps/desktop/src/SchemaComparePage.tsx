@@ -27,6 +27,7 @@ export default function SchemaComparePage(props: {
   targetDb: string;
   databases: string[];
   connections: OpenConnection[];
+  postgres?: boolean;
   onApply(statements: string[], summary: string): void;
 }) {
   const [sourceConn, setSourceConn] = useState(props.connectionId);
@@ -64,20 +65,20 @@ export default function SchemaComparePage(props: {
   return (
     <div className="admin-page">
       <h2>Compare schemas</h2>
-      <p className="dim small">Makes the tables of the <b>target</b> database match the <b>source</b>. Only tables are compared (not views, routines, triggers or events). Nothing changes until you preview and run the statements.</p>
+      <p className="dim small">Makes the tables of the <b>target</b> {props.postgres ? "schema" : "database"} match the <b>source</b>. Only tables are compared {props.postgres ? "(not views, functions, triggers, types or check constraints), and the statements run in one transaction" : "(not views, routines, triggers or events)"}. Nothing changes until you preview and run the statements.</p>
       <div className="compare-pickers">
         <label>Source connection
           <Select value={String(sourceConn)} onChange={(e) => setSourceConn(Number(e.target.value))}>
             {props.connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </Select>
         </label>
-        <label>Source database
+        <label>Source {props.postgres ? "schema" : "database"}
           <Select value={sourceDb} onChange={(e) => { setSourceDb(e.target.value); setDiff(null); }}>
-            <option value="">Choose a database…</option>
+            <option value="">Choose a {props.postgres ? "schema" : "database"}…</option>
             {sourceDbs.map((d) => <option key={d} value={d}>{d}</option>)}
           </Select>
         </label>
-        <label>Target database (this connection)
+        <label>Target {props.postgres ? "schema" : "database"} (this connection)
           <Select value={targetDb} onChange={(e) => { setTargetDb(e.target.value); setDiff(null); }}>
             {props.databases.map((d) => <option key={d} value={d}>{d}</option>)}
           </Select>
@@ -87,7 +88,8 @@ export default function SchemaComparePage(props: {
       {error && <div className="banner bad">{error}</div>}
       {diff && (
         <>
-          {diff.warnings.length > 0 && <div className="banner">{diff.warnings.length} note(s) from reading the tables, e.g. {diff.warnings[0]}. The designer cannot represent those parts, so differences there are not compared.</div>}
+          {diff.warnings.length > 0 && <div className="banner">{diff.warnings.length} note(s) from reading the tables, e.g. {diff.warnings[0]}. The designer cannot represent those parts, so differences there are not compared.
+            {diff.warnings.length > 1 && <details><summary>All notes</summary><ul className="small">{diff.warnings.map((w) => <li key={w}>{w}</li>)}</ul></details>}</div>}
           <p aria-label="Summary">{diff.changes.length === 0 ? `The schemas match: ${diff.identical} table${diff.identical === 1 ? "" : "s"}, no differences.` : `${diff.changes.length} difference${diff.changes.length === 1 ? "" : "s"}, ${diff.identical} table${diff.identical === 1 ? "" : "s"} identical.`}</p>
           {diff.changes.length > 0 && (
             <table className="info admin-table" aria-label="Differences">

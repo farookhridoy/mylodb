@@ -8,6 +8,6 @@ members = ["crates/myq-core", "crates/myq-sqlite", "crates/myq-postgres", "crate
 mysql_async = { path = "vendor/mysql_async" }
 
 [workspace.package]
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 license = "Apache-2.0"

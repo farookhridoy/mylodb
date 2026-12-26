@@ -105,6 +105,6 @@ pub async fn apply_sync(b: &PgBackend, statements: &[String], disable_fk_checks:
         Ok(statements.len() as u64)
     }
     .await;
-    b.give_back(c).await;
+    b.give_back_after(c, out.is_ok()).await;
     out
 }

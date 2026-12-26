@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 (2026-12-26)
+
+PostgreSQL gets nearly everything MySQL has: backup, table designer, server tools, compare and more.
 
 **Fixed**
 * **PostgreSQL: the warning before a dangerous statement could miss one.** After text that only PostgreSQL understands (`$$ it's $$`, the `#>` operator, a backslash at the end of a string) a `DELETE` without `WHERE` or a `DROP` ran without the question, on production connections too. It now also sees them inside `WITH`, `EXPLAIN ANALYZE` and `DO` blocks, and knows `DROP OWNED`, `DROP … CASCADE`, `ALTER SYSTEM` and roles. In 0.12.0.
@@ -15,9 +17,8 @@
 * PostgreSQL: the process list tells the server's own background processes apart: they are hidden with the idle sessions, never marked slow, and cannot be stopped.
 * PostgreSQL: the server address was shown with a network suffix (`127.0.0.1/32`), several texts said *database* for a schema, and Maintenance and Import CSV now start on the selected schema or database.
 * PostgreSQL: reading the object list could crash when a function was dropped by someone else at that moment, and dropping a materialized view from the Structure page failed.
+* PostgreSQL: MyLoDB no longer writes "there is no transaction in progress" into the server's log with every request.
 * The boxes of Data search, Compare schemas and the query builder have room between them again, and the charts no longer say "does not report" before the first sample.
-
-PostgreSQL, parts two, three and four.
 
 **Added (PostgreSQL)**
 * **Functions, procedures and triggers** in the browser, with *Show / edit definition* and *Drop*; views too. New objects start from PostgreSQL templates.
@@ -52,7 +53,7 @@ PostgreSQL, parts two, three and four.
 * The designer cannot move columns, or change the expression of an existing generated column (PostgreSQL cannot).
 * Schema compare leaves partitions, special indexes, row security policies, aggregates and rights alone, and the page names those it met. A view or function that has to be made again loses its rights and comment.
 * A comparison or a copy needs PostgreSQL on both sides.
-* Not available: the error and slow logs (use the server's own log files).
+* The Logs page needs `logging_collector` switched on and an account that may read files on the server; otherwise it says what is missing.
 
 ## 0.12.0 (2026-11-28)
 

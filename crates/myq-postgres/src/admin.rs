@@ -83,7 +83,7 @@ pub async fn process_list(b: &PgBackend) -> BackendResult<ProcessList> {
         )
         .await
         .map_err(explain);
-    b.give_back(c).await;
+    b.put_back(c).await;
     let processes = rows?
         .iter()
         .filter_map(|r| {
@@ -107,7 +107,7 @@ pub async fn kill(b: &PgBackend, pid: u64, kind: KillKind) -> BackendResult<()> 
     let c = b.checkout().await?;
     let own: i32 = c.query_one("SELECT pg_backend_pid()", &[]).await.map_err(explain)?.get(0);
     if pid == own as u64 {
-        b.give_back(c).await;
+        b.put_back(c).await;
         return Err(bad("this is the connection used for monitoring; it cannot stop itself"));
     }
     let f = match kind {
@@ -115,7 +115,7 @@ pub async fn kill(b: &PgBackend, pid: u64, kind: KillKind) -> BackendResult<()> 
         KillKind::Connection => "pg_terminate_backend",
     };
     let r = c.query_one(&format!("SELECT {f}($1::int)"), &[&(pid as i32)]).await.map_err(explain);
-    b.give_back(c).await;
+    b.put_back(c).await;
     if r?.get::<_, bool>(0) {
         Ok(())
     } else {
@@ -159,7 +159,7 @@ pub async fn set_setting(b: &PgBackend, name: &str, value: &str) -> BackendResul
         Ok(if ctx == "postmaster" { vec![format!("\"{name}\" changes only after the server restarts")] } else { vec![] })
     }
     .await;
-    b.give_back(c).await;
+    b.put_back(c).await;
     r
 }
 
@@ -219,7 +219,7 @@ pub async fn maintain(b: &PgBackend, schema: &str, tables: &[String], op: Mainte
         };
         out.push(MaintenanceRow { table: format!("{schema}.{t}"), op: name.into(), msg_type, msg_text });
     }
-    b.give_back(c).await;
+    b.put_back(c).await;
     Ok(out)
 }
 

@@ -126,7 +126,7 @@ pub async fn create_table_for_import(b: &PgBackend, schema: &str, table: &str, c
     let sql = format!("CREATE TABLE {}.{} ({defs})", qi(schema), qi(table));
     let c = b.checkout().await?;
     let r = c.batch_execute(&sql).await.map_err(explain);
-    b.give_back(c).await;
+    b.put_back(c).await;
     r.map(|_| sql)
 }
 
@@ -228,7 +228,7 @@ pub async fn import_csv(b: &PgBackend, path: &std::path::Path, fmt: &CsvFormat, 
     if out.is_err() {
         let _ = c.batch_execute("ROLLBACK").await;
     }
-    b.give_back(c).await;
+    b.put_back(c).await;
     let mut res = out?;
     res.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(res)

@@ -1,10 +1,12 @@
-//! Schema compare: the tables of two schemas, which may be in different databases, and the statements that make one match the other.
+//! Schema compare: the tables of two schemas and what is built around them, which may be in different databases, and the statements that make one match the other.
 
 use crate::backend::{explain, PgBackend};
+use crate::compare_objects::{self, Object};
 use crate::designer::{ddl_statements, foreign_key_sql, read_def};
 use crate::grid::q;
 use myq_schema::compare::{compare_with, ChangeKind, SchemaDiff, TableSql};
 use myq_schema::ddl::{ForeignKeyDef, TableDef};
+use std::collections::HashSet;
 
 struct Tables<'a>(&'a str);
 
@@ -29,9 +31,7 @@ impl TableSql for Tables<'_> {
 struct Side {
     tables: Vec<TableDef>,
     warnings: Vec<String>,
-    /// Types made in this schema, and those of them that its tables use.
-    types: Vec<String>,
-    used: Vec<String>,
+    objects: Vec<Object>,
 }
 
 async fn read(b: &PgBackend, schema: &str) -> Result<Side, String> {
@@ -40,7 +40,7 @@ async fn read(b: &PgBackend, schema: &str) -> Result<Side, String> {
     let out = async {
         let rows = c
             .query(
-                "SELECT c.relname::text, (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'c'), c.relkind = 'p'
+                "SELECT c.relname::text, c.relkind = 'p'
                  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = $1 AND c.relkind IN ('r', 'p') AND NOT c.relispartition ORDER BY 1",
                 &[&schema],
@@ -49,37 +49,24 @@ async fn read(b: &PgBackend, schema: &str) -> Result<Side, String> {
             .map_err(|e| explain(e).0)?;
         let (mut tables, mut warnings) = (Vec::new(), Vec::new());
         for r in &rows {
-            let (name, checks, partitioned): (String, i64, bool) = (r.get(0), r.get(1), r.get(2));
+            let (name, partitioned): (String, bool) = (r.get(0), r.get(1));
             let (def, notes) = read_def(&c, schema, &name).await?;
             warnings.extend(notes.into_iter().filter(|_| !partitioned).map(|w| format!("{schema}.{name}: {w}")));
             if partitioned {
                 warnings.push(format!("{schema}.{name}: how it is partitioned, and its partitions, are not compared"));
             }
-            if checks > 0 {
-                warnings.push(format!("{schema}.{name}: its {checks} check constraint(s) are not compared"));
-            }
             tables.push(def);
         }
-        let rows = c
-            .query(
-                "SELECT t.typname::text, EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class r ON r.oid = a.attrelid
-                        WHERE r.relnamespace = n.oid AND r.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid IN (t.oid, t.typarray))
-                 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-                 WHERE n.nspname = $1 AND t.typcategory <> 'A' AND (t.typrelid = 0 OR EXISTS (SELECT 1 FROM pg_catalog.pg_class k WHERE k.oid = t.typrelid AND k.relkind = 'c'))",
-                &[&schema],
-            )
-            .await
-            .map_err(|e| explain(e).0)?;
-        let types = rows.iter().map(|r| r.get(0)).collect();
-        let used = rows.iter().filter(|r| r.get(1)).map(|r| r.get(0)).collect();
-        Ok(Side { tables, warnings, types, used })
+        let (objects, notes) = compare_objects::read(&c, schema).await?;
+        warnings.extend(notes);
+        Ok(Side { tables, warnings, objects })
     }
     .await;
     b.give_back(c).await;
     out
 }
 
-/// What has to change in `target_schema` for its tables to match `source_schema`, and what could not be compared.
+/// What has to change in `target_schema` for its tables and the objects around them to match `source_schema`, and what could not be compared.
 pub async fn compare_schemas(source: &PgBackend, source_schema: &str, target: &PgBackend, target_schema: &str) -> Result<(SchemaDiff, Vec<String>), String> {
     let (s, t) = (read(source, source_schema).await?, read(target, target_schema).await?);
     let mut diff = compare_with(&s.tables, source_schema, &t.tables, target_schema, &Tables(target_schema))?;
@@ -87,7 +74,21 @@ pub async fn compare_schemas(source: &PgBackend, source_schema: &str, target: &P
         // types and functions are written without their schema: they are looked up in the target's
         c.statements.insert(0, format!("SET LOCAL search_path TO {}, public", q(target_schema)));
     }
-    let mut warnings: Vec<String> = s.used.iter().filter(|u| !t.types.contains(u)).map(|u| format!("the type {} is not in {target_schema}: create it there before you apply changes that use it", q(u))).collect();
+    let names = |kind| diff.changes.iter().filter(|c| c.kind == kind).map(|c| c.table.clone()).collect::<HashSet<String>>();
+    let (new, gone) = (names(ChangeKind::Added), names(ChangeKind::Removed));
+    let (objects, same, mut warnings) = compare_objects::compare(&s.objects, &t.objects, target_schema, &gone);
+    diff.identical_objects = same;
+    for mut o in objects {
+        // the check constraints of a new table are part of making it
+        let home = o.table.split('.').next().unwrap_or("").to_string();
+        if o.object.as_deref() == Some("check constraint") && o.kind == ChangeKind::Added && new.contains(&home) {
+            if let Some(t) = diff.changes.iter_mut().find(|c| c.object.is_none() && c.table == home) {
+                t.deferred.append(&mut o.statements);
+                continue;
+            }
+        }
+        diff.changes.push(o);
+    }
     let mut notes = [s.warnings, t.warnings].concat();
     notes.sort();
     notes.dedup();

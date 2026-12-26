@@ -256,6 +256,24 @@ ok("data search, the diagram and the query builder open for a schema");
 await schemaMenu("Compare schemas");
 await page.waitForSelector("h2:text-is('Compare schemas')");
 assert.match(await page.locator(".admin-page:has(h2:text-is('Compare schemas'))").innerText(), /Source schema/);
+await page.evaluate(() => { const run = (s) => ["SET LOCAL search_path TO \"public\", public", s]; window.__compare = { identical: 1, identical_objects: 4, warnings: [], changes: [
+  { table: "orders", kind: "changed", statements: ["ALTER orders"], deferred: [], destructive: false, stage: 3 },
+  { table: "base", object: "view", kind: "changed", before: run("DROP base"), statements: run("MAKE base"), deferred: [], destructive: false, stage: 6 },
+  { table: "top", object: "view", kind: "changed", before: run("DROP top"), statements: run("MAKE top"), deferred: [], destructive: false, stage: 6 },
+  { table: "mood", object: "type", kind: "added", statements: run("MAKE mood"), deferred: [], destructive: false, stage: 1 },
+  { table: "old()", object: "function", kind: "removed", statements: run("DROP old"), deferred: [], destructive: true, stage: 2 }] }; });
+const comparePage = page.locator(".admin-page:has(h2:text-is('Compare schemas'))");
+await comparePage.locator("label:has-text('Source schema') .ss-trigger").click();
+await page.locator(".ss-opt").nth(1).click();
+await comparePage.locator("button:text-is('Compare')").click();
+await page.waitForSelector("table[aria-label=Differences]");
+assert.match(await comparePage.locator("p[aria-label=Summary]").innerText(), /5 differences, 1 table and 4 other objects identical/);
+assert.equal(await page.locator("input[aria-label='Include function old()']").isChecked(), false, "a drop is never ticked beforehand");
+await comparePage.locator("button:has-text('Preview and apply')").click();
+await page.waitForSelector(".dialog");
+const order = (await page.locator(".dialog").innerText()).match(/(DROP|MAKE|ALTER) \w+/g).slice(0, 6);
+assert.deepEqual(order, ["DROP top", "DROP base", "MAKE mood", "ALTER orders", "MAKE base", "MAKE top"], "each in an order that works");
+await page.locator(".dialog button:text-is('Cancel')").click();
 await page.locator(".row-item.leaf:has-text('orders')").first().click({ button: "right" });
 await page.click(".ctx >> text=Compare data with another table");
 await page.waitForSelector(".datacompare");

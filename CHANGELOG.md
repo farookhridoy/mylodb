@@ -31,6 +31,7 @@ PostgreSQL, parts two, three and four.
 * **Faster paging**: a table with a primary key of integers, text, dates or UUIDs is paged by key position, so a page far into a very large table is as fast as the first.
 * **SQL editor**: PostgreSQL colouring and keywords, and **Format** works.
 * **Where is it used…** for tables, views and columns: keys, views, triggers, policies, partitions, functions, indexes, checks and generated columns.
+* **Schema compare** also covers types, check constraints, functions, procedures, views and triggers.
 * **Logs** (the server's log file and its slow statements) and **Replication** status in the server tools.
 * **Index advisor** for a schema: duplicate, redundant, unfinished and unused indexes, and foreign keys without one.
 * The warning before a dangerous `DELETE` or `UPDATE` says about how many rows it would touch.
@@ -49,7 +50,7 @@ PostgreSQL, parts two, three and four.
 
 **Known limits (PostgreSQL)**
 * The designer cannot move columns, or change the expression of an existing generated column (PostgreSQL cannot).
-* Schema compare looks at tables: types, check constraints, special indexes, views, functions and triggers are left alone, and the page names the ones it met.
+* Schema compare leaves partitions, special indexes, row security policies, aggregates and rights alone, and the page names those it met. A view or function that has to be made again loses its rights and comment.
 * A comparison or a copy needs PostgreSQL on both sides.
 * Not available: the error and slow logs (use the server's own log files).
 

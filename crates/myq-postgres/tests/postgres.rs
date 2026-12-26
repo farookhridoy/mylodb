@@ -1247,16 +1247,69 @@ async fn a_schema_is_made_like_another() {
              CREATE TABLE {t}.gone_a (id int PRIMARY KEY); CREATE TABLE {t}.gone_b (id int REFERENCES {t}.gone_a)")).await;
         let (d, warnings) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
         assert_eq!(d.identical, 1, "{:#?}", d.changes);
-        assert_eq!(d.changes.iter().map(|c| c.table.as_str()).collect::<Vec<_>>(), ["a_child", "z_parent", "gone_b", "gone_a"]);
-        assert!(warnings.iter().any(|w| w.contains("check constraint")), "{warnings:?}");
+        assert_eq!(d.changes.iter().map(|c| c.table.as_str()).collect::<Vec<_>>(), ["a_child", "z_parent", "gone_b", "gone_a", "z_parent.z_parent_id_check"]);
+        assert!(warnings.is_empty(), "{warnings:?}");
         run_plan(&b, &d.script(&d.changes.iter().map(|c| c.table.clone()).collect::<Vec<_>>())).await;
         let (again, _) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
         assert!(again.changes.is_empty(), "{:#?}", again.changes);
         assert_eq!(must(&b, &format!("SELECT label FROM {t}.z_parent")).await[0][0].as_deref(), Some("keep"));
         // the new table uses the target's own type and parent
         must(&b, &format!("INSERT INTO {t}.a_child (m, parent) VALUES ('ok'::{t}.mood, 1); DROP TABLE {t}.a_child, {t}.same; DROP TYPE {t}.mood")).await;
-        let (_, warnings) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
-        assert!(warnings[0].contains("mood"), "{warnings:?}");
+        let (d, _) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
+        assert_eq!(d.script(&["mood".into()]).len(), 2, "{:#?}", d.changes);
+        run_plan(&b, &d.script(&d.changes.iter().map(|c| c.table.clone()).collect::<Vec<_>>())).await;
+        must(&b, &format!("DROP SCHEMA {t} CASCADE")).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn views_functions_types_checks_and_triggers_are_compared() {
+    with_schema("cmpo", |_cfg, b, s| async move {
+        let t = format!("{s}_target");
+        must(&b, &format!("DROP SCHEMA IF EXISTS {t} CASCADE; CREATE SCHEMA {t}")).await;
+        must(&b, &format!(
+            "SET search_path TO {s};
+             CREATE TYPE mood AS ENUM ('a{{}}', 'ok', 'z'); CREATE DOMAIN pos AS int CHECK (VALUE > 0); CREATE TYPE pair AS (m mood, n pos);
+             CREATE FUNCTION twice(n int) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT n * 2 $$;
+             CREATE TABLE item (id int PRIMARY KEY, m mood, p pos, price int, dbl int GENERATED ALWAYS AS (twice(price)) STORED, CONSTRAINT dear CHECK (price > 5));
+             CREATE TABLE fresh (id int PRIMARY KEY, item int REFERENCES item, CONSTRAINT fresh_ok CHECK (twice(id) > 0));
+             CREATE FUNCTION one(i item) RETURNS int LANGUAGE sql AS $$ SELECT i.id $$;
+             CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.price := NEW.price + 0; RETURN NEW; END $$;
+             CREATE PROCEDURE fill(a int, b text DEFAULT 'x{{}}') LANGUAGE sql AS $$ INSERT INTO item (id, price) VALUES (a, 10) $$;
+             CREATE FUNCTION answer() RETURNS bigint LANGUAGE sql AS $$ SELECT 42::bigint $$;
+             CREATE VIEW z_base AS SELECT id, price, m FROM item; CREATE VIEW a_top AS SELECT id FROM z_base; CREATE VIEW wide AS SELECT id, price FROM item;
+             CREATE MATERIALIZED VIEW sums AS SELECT count(*) AS n FROM z_base; CREATE UNIQUE INDEX sums_n ON sums (n);
+             CREATE TRIGGER t_touch BEFORE INSERT ON item FOR EACH ROW EXECUTE FUNCTION touch(); ALTER TABLE item DISABLE TRIGGER t_touch;
+             RESET search_path"
+        )).await;
+        // the target has an older version of some, and things of its own that stand on each other
+        must(&b, &format!(
+            "SET search_path TO {t};
+             CREATE TYPE mood AS ENUM ('ok');
+             CREATE TABLE item (id int PRIMARY KEY, m mood, price int, CONSTRAINT dear CHECK (price > 1), CONSTRAINT extra CHECK (id > 0)); INSERT INTO item VALUES (1, 'ok', 9);
+             CREATE FUNCTION answer() RETURNS int LANGUAGE sql AS $$ SELECT 41 $$;
+             CREATE VIEW z_base AS SELECT price, id FROM item; CREATE VIEW a_top AS SELECT id FROM z_base; CREATE VIEW wide AS SELECT id FROM item;
+             CREATE TABLE gone (id int); CREATE VIEW gone_1 AS SELECT * FROM gone; CREATE VIEW gone_0 AS SELECT * FROM gone_1;
+             CREATE FUNCTION old() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$; CREATE TYPE spare AS ENUM ('x');
+             RESET search_path"
+        )).await;
+        let all = |d: &myq_schema::compare::SchemaDiff| d.changes.iter().map(|c| c.table.clone()).collect::<Vec<_>>();
+        let (d, notes) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
+        assert!(notes.len() == 1 && notes[0].contains("new labels"), "{notes:?}");
+        let find = |name: &str, object: &str| d.changes.iter().find(|c| c.table == name && c.object.as_deref() == Some(object)).unwrap_or_else(|| panic!("{object} {name}: {:#?}", d.changes));
+        assert!(find("wide", "view").before.is_empty(), "a view that gains a column at the end is replaced");
+        assert_eq!(find("z_base", "view").before.len(), 2);
+        assert_eq!(find("a_top", "view").before.len(), 2, "it reads a view that is made again");
+        assert!(d.changes.iter().filter(|c| c.destructive).all(|c| ["gone", "gone_0", "gone_1", "old()", "spare"].contains(&c.table.as_str())), "{:#?}", d.changes);
+        run_plan(&b, &d.script(&all(&d))).await;
+        let (again, notes) = myq_postgres::compare_schemas(&b, &s, &b, &t).await.unwrap();
+        assert!(again.changes.is_empty() && notes.is_empty(), "{:#?} {notes:?}", again.changes);
+        assert!(again.identical == 2 && again.identical_objects >= 15, "{} {}", again.identical, again.identical_objects);
+        // the target's objects use the target, and its row is still there
+        must(&b, &format!("DROP SCHEMA {s} CASCADE; CREATE SCHEMA {s}")).await;
+        let row = must(&b, &format!("SET search_path TO {t}; CALL fill(2); REFRESH MATERIALIZED VIEW sums; SELECT (SELECT n FROM sums), (SELECT dbl FROM item WHERE id = 1), answer()")).await;
+        assert_eq!(row[0].iter().map(|v| v.as_deref()).collect::<Vec<_>>(), [Some("2"), Some("18"), Some("42")]);
         must(&b, &format!("DROP SCHEMA {t} CASCADE")).await;
     })
     .await

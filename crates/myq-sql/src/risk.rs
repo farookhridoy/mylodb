@@ -53,18 +53,37 @@ enum Tok {
     Punct(char),
 }
 
-/// Words and punctuation with their parenthesis depth; strings, quoted identifiers and comments are skipped.
-fn tokens(sql: &str) -> Vec<(Tok, usize)> {
+/// The end of the dollar-quoted text (`$$ … $$`, `$tag$ … $tag$`) that starts at `i`, and where its body lies; None when `i` starts none.
+fn dollar_quoted(b: &[char], i: usize) -> Option<(std::ops::Range<usize>, usize)> {
+    let tag = b[i + 1..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').count();
+    if b.get(i + 1 + tag) != Some(&'$') || (tag > 0 && b[i + 1].is_ascii_digit()) {
+        return None;
+    }
+    let (open, body) = (&b[i..i + tag + 2], i + tag + 2);
+    // a text that is never closed reaches to the end
+    let close = (body..b.len()).find(|&j| b[j..].starts_with(open)).unwrap_or(b.len());
+    Some((body..close, (close + open.len()).min(b.len())))
+}
+
+/// Words and punctuation with their parenthesis depth; strings, quoted identifiers and comments are skipped. PostgreSQL reads quotes,
+/// `#`, `--`, `$$` and comments inside comments differently; reading them the MySQL way would hide the statements after them.
+fn tokens(sql: &str, pg: bool) -> Vec<(Tok, usize)> {
     let b: Vec<char> = sql.chars().collect();
     let (mut i, mut depth) = (0usize, 0usize);
     let mut out = Vec::new();
     while i < b.len() {
         let c = b[i];
         match c {
-            '\'' | '"' | '`' => {
+            '$' if pg && dollar_quoted(&b, i).is_some() => {
+                i = dollar_quoted(&b, i).map_or(b.len(), |(_, end)| end);
+                out.push((Tok::Word("<quoted>".into()), depth));
+            }
+            '\'' | '"' | '`' if !(pg && c == '`') => {
+                // PostgreSQL knows backslash escapes in E'…' only
+                let escapes = if pg { c == '\'' && i > 0 && matches!(b[i - 1], 'e' | 'E') && (i < 2 || !(b[i - 2].is_alphanumeric() || b[i - 2] == '_')) } else { c != '`' };
                 i += 1;
                 while i < b.len() {
-                    if b[i] == '\\' && c != '`' { i += 2; continue; }
+                    if b[i] == '\\' && escapes { i += 2; continue; }
                     if b[i] == c {
                         if b.get(i + 1) == Some(&c) { i += 2; continue; }
                         break;
@@ -75,12 +94,18 @@ fn tokens(sql: &str) -> Vec<(Tok, usize)> {
                 // a quoted identifier still counts as "something"; the word itself is irrelevant to every rule
                 out.push((Tok::Word("<quoted>".into()), depth));
             }
-            '-' if b.get(i + 1) == Some(&'-') && b.get(i + 2).is_none_or(|c| c.is_whitespace()) => { while i < b.len() && b[i] != '\n' { i += 1; } }
-            '#' => { while i < b.len() && b[i] != '\n' { i += 1; } }
+            '-' if b.get(i + 1) == Some(&'-') && (pg || b.get(i + 2).is_none_or(|c| c.is_whitespace())) => { while i < b.len() && b[i] != '\n' { i += 1; } }
+            '#' if !pg => { while i < b.len() && b[i] != '\n' { i += 1; } }
             '/' if b.get(i + 1) == Some(&'*') => {
                 i += 2;
-                while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { i += 1; }
-                i += 2;
+                let mut open = 1;
+                while i < b.len() && open > 0 {
+                    match (b[i], b.get(i + 1)) {
+                        ('*', Some('/')) => { open -= 1; i += 2; }
+                        ('/', Some('*')) if pg => { open += 1; i += 2; }
+                        _ => i += 1,
+                    }
+                }
             }
             c if c.is_alphabetic() || c == '_' || c == '@' => {
                 let start = i;
@@ -126,14 +151,67 @@ fn has_restrictive_where(t: &[(Tok, usize)]) -> bool {
     !trivially_true
 }
 
-fn review_statement(text: &str) -> Vec<Finding> {
-    let t = tokens(text);
+/// The statement that starts at token `at`: up to the end of its parenthesis or a semicolon, with depths counted from there.
+fn part(t: &[(Tok, usize)], at: usize) -> Vec<(Tok, usize)> {
+    let base = t[at].1;
+    t[at..].iter().take_while(|(tok, d)| *d >= base && !(*d == base && matches!(tok, Tok::Punct(')' | ';')))).map(|(tok, d)| (tok.clone(), d - base)).collect()
+}
+
+/// The code of a `DO` block. It runs at once, so what it does counts.
+fn do_body(text: &str) -> Option<String> {
+    let b: Vec<char> = text.chars().collect();
+    (0..b.len()).filter(|&i| b[i] == '$').find_map(|i| dollar_quoted(&b, i)).map(|(body, _)| b[body].iter().collect())
+}
+
+fn review_statement(text: &str, pg: bool) -> Vec<Finding> {
+    let t = tokens(text, pg);
+    if pg && word(&t, 0) == Some("DO") {
+        let body = tokens(&do_body(text).unwrap_or_default(), true);
+        let starts = |i: usize| i == 0 || matches!(&body[i - 1].0, Tok::Punct(';')) || matches!(word(&body, i - 1), Some("BEGIN" | "THEN" | "ELSE" | "LOOP"));
+        let mut out: Vec<Finding> = (0..body.len()).filter(|&i| starts(i)).flat_map(|i| review_tokens(&part(&body, i), true)).collect();
+        let mut seen = Vec::new();
+        out.retain(|f| !seen.contains(&f.kind) && { seen.push(f.kind); true });
+        return out;
+    }
+    review_tokens(&t, pg)
+}
+
+fn review_tokens(t: &[(Tok, usize)], pg: bool) -> Vec<Finding> {
+    // EXPLAIN ANALYZE runs the statement in PostgreSQL
+    if pg && word(t, 0) == Some("EXPLAIN") {
+        let at = t.iter().position(|(tok, d)| *d == 0 && matches!(tok, Tok::Word(w) if matches!(w.as_str(), "DELETE" | "UPDATE" | "WITH" | "SELECT" | "INSERT" | "MERGE")));
+        return match at {
+            Some(at) if (0..at).any(|i| word(t, i) == Some("ANALYZE")) => review_tokens(&part(t, at), pg),
+            _ => Vec::new(),
+        };
+    }
+    // the statement after the WITH list, and in PostgreSQL the ones inside it, change rows too
+    if word(t, 0) == Some("WITH") {
+        let changes = |i: usize| matches!(word(t, i), Some("DELETE" | "UPDATE")) && matches!(t[i - 1].0, Tok::Punct('(' | ')'));
+        let mut out: Vec<Finding> = (1..t.len()).filter(|&i| changes(i)).flat_map(|i| review_tokens(&part(t, i), pg)).collect();
+        let mut seen = Vec::new();
+        out.retain(|f| !seen.contains(&f.kind) && { seen.push(f.kind); true });
+        return out;
+    }
     let mut out = Vec::new();
     let mut add = |kind, severity, reason: &str| out.push(Finding { kind, severity, reason: reason.to_string() });
-    match word(&t, 0) {
+    match word(t, 0) {
+        Some("DROP") if pg => {
+            let cascade = t.iter().any(|(tok, _)| matches!(tok, Tok::Word(w) if w == "CASCADE"));
+            match word(t, 1) {
+                Some("DATABASE") => add(RiskKind::DropObject, Severity::Danger, "DROP DATABASE deletes the database with everything in it"),
+                Some("SCHEMA") if cascade => add(RiskKind::DropObject, Severity::Danger, "DROP SCHEMA … CASCADE deletes the schema with everything in it"),
+                Some("TABLE") => add(RiskKind::DropObject, Severity::Danger, "DROP TABLE deletes the table and all its rows"),
+                Some("OWNED") => add(RiskKind::DropObject, Severity::Danger, "DROP OWNED deletes everything the role owns in this database"),
+                Some("USER" | "ROLE" | "GROUP") => add(RiskKind::Access, Severity::Danger, "DROP ROLE removes a role and its privileges"),
+                Some(_) if cascade => add(RiskKind::DropObject, Severity::Danger, "DROP … CASCADE also deletes everything that depends on the object, columns included"),
+                Some(_) => add(RiskKind::DropObject, Severity::Warning, "DROP removes the object"),
+                None => {}
+            }
+        }
         Some("DROP") => {
-            let obj = match word(&t, 1) { Some("TEMPORARY") => word(&t, 2), o => o };
-            if word(&t, 1) != Some("TEMPORARY") {
+            let obj = match word(t, 1) { Some("TEMPORARY") => word(t, 2), o => o };
+            if word(t, 1) != Some("TEMPORARY") {
                 match obj {
                     Some("DATABASE" | "SCHEMA") => add(RiskKind::DropObject, Severity::Danger, "DROP DATABASE deletes the database with every table in it"),
                     Some("TABLE") => add(RiskKind::DropObject, Severity::Danger, "DROP TABLE deletes the table and all its rows"),
@@ -143,30 +221,34 @@ fn review_statement(text: &str) -> Vec<Finding> {
                 }
             }
         }
+        Some("TRUNCATE") if pg => add(RiskKind::Truncate, Severity::Danger, "TRUNCATE deletes every row, with CASCADE also those of the tables that reference it"),
         Some("TRUNCATE") => add(RiskKind::Truncate, Severity::Danger, "TRUNCATE deletes every row and cannot be rolled back"),
-        Some("DELETE") if !has_restrictive_where(&t) => add(RiskKind::DeleteWithoutWhere, Severity::Danger, "DELETE without a WHERE condition deletes every row"),
-        Some("UPDATE") if !has_restrictive_where(&t) => add(RiskKind::UpdateWithoutWhere, Severity::Danger, "UPDATE without a WHERE condition changes every row"),
+        Some("DELETE") if !has_restrictive_where(t) => add(RiskKind::DeleteWithoutWhere, Severity::Danger, "DELETE without a WHERE condition deletes every row"),
+        Some("UPDATE") if !has_restrictive_where(t) => add(RiskKind::UpdateWithoutWhere, Severity::Danger, "UPDATE without a WHERE condition changes every row"),
         Some("REPLACE") => add(RiskKind::Replace, Severity::Warning, "REPLACE deletes the existing row when the key matches"),
-        Some("ALTER") if word(&t, 1) == Some("USER") => add(RiskKind::Access, Severity::Warning, "changes an account"),
+        Some("ALTER") if pg && word(t, 1) == Some("SYSTEM") => add(RiskKind::ServerSetting, Severity::Warning, "changes a server-wide setting"),
+        Some("ALTER") if word(t, 1) == Some("USER") || pg && matches!(word(t, 1), Some("ROLE" | "GROUP")) => add(RiskKind::Access, Severity::Warning, "changes an account"),
         Some("ALTER") => {
             for i in 0..t.len() {
-                if word(&t, i) == Some("DROP") && t[i].1 == 0 {
-                    match word(&t, i + 1) {
+                if word(t, i) == Some("DROP") && t[i].1 == 0 {
+                    match word(t, i + 1) {
                         Some("PARTITION") => add(RiskKind::DropPartition, Severity::Danger, "DROP PARTITION deletes the rows in it"),
-                        Some("INDEX" | "KEY" | "FOREIGN" | "CONSTRAINT" | "CHECK" | "PRIMARY") => {}
+                        Some("INDEX" | "KEY" | "FOREIGN" | "CONSTRAINT" | "CHECK" | "PRIMARY" | "DEFAULT") => {}
+                        // ALTER COLUMN … DROP NOT NULL and the like keep the column
+                        Some("NOT" | "IDENTITY" | "EXPRESSION") if pg => {}
                         Some(_) => add(RiskKind::DropColumn, Severity::Danger, "DROP COLUMN deletes the column and its data"),
                         None => {}
                     }
                 }
-                if word(&t, i) == Some("TRUNCATE") && word(&t, i + 1) == Some("PARTITION") { add(RiskKind::DropPartition, Severity::Danger, "TRUNCATE PARTITION deletes the rows in it"); }
+                if word(t, i) == Some("TRUNCATE") && word(t, i + 1) == Some("PARTITION") { add(RiskKind::DropPartition, Severity::Danger, "TRUNCATE PARTITION deletes the rows in it"); }
             }
             out.dedup_by(|a, b| a.kind == b.kind);
         }
         Some("GRANT" | "REVOKE") => add(RiskKind::Access, Severity::Warning, "changes who can do what on the server"),
-        Some("CREATE") if word(&t, 1) == Some("USER") => add(RiskKind::Access, Severity::Warning, "changes an account"),
+        Some("CREATE") if word(t, 1) == Some("USER") || pg && matches!(word(t, 1), Some("ROLE" | "GROUP")) => add(RiskKind::Access, Severity::Warning, "changes an account"),
         Some("RENAME") => add(RiskKind::Rename, Severity::Warning, "renaming breaks anything that still uses the old name"),
         Some("KILL") => add(RiskKind::Kill, Severity::Warning, "ends another session's work"),
-        Some("SET") if matches!(word(&t, 1), Some("GLOBAL" | "PERSIST" | "PERSIST_ONLY")) => add(RiskKind::ServerSetting, Severity::Warning, "changes a server-wide setting"),
+        Some("SET") if matches!(word(t, 1), Some("GLOBAL" | "PERSIST" | "PERSIST_ONLY")) => add(RiskKind::ServerSetting, Severity::Warning, "changes a server-wide setting"),
         _ => {}
     }
     out
@@ -178,8 +260,20 @@ pub fn review(script: &str) -> Vec<StatementRisk> {
         .iter()
         .enumerate()
         .filter_map(|(index, s)| {
-            let findings = review_statement(&s.text);
+            let findings = review_statement(&s.text, false);
             (!findings.is_empty()).then(|| StatementRisk { index, sql: excerpt(&s.text), findings })
+        })
+        .collect()
+}
+
+/// `review` for PostgreSQL, whose statements the caller has already told apart.
+pub fn review_postgres<'a>(statements: impl IntoIterator<Item = &'a str>) -> Vec<StatementRisk> {
+    statements
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, text)| {
+            let findings = review_statement(text, true);
+            (!findings.is_empty()).then(|| StatementRisk { index, sql: excerpt(text), findings })
         })
         .collect()
 }
@@ -192,7 +286,7 @@ fn excerpt(sql: &str) -> String {
 /// Why a statement may not run on a read-only connection, or None when it may.
 /// Covers writes and attempts to switch the read-only session back to read-write.
 pub fn read_only_violation(statement: &str) -> Option<&'static str> {
-    let t = tokens(statement);
+    let t = tokens(statement, false);
     let w = |i| word(&t, i);
     let any = |name: &str| t.iter().any(|(tok, _)| matches!(tok, Tok::Word(x) if x == name || x.ends_with(&format!(".{name}")) || x.ends_with(&format!("@@{name}"))));
     match w(0) {
@@ -224,6 +318,56 @@ mod tests {
 
     fn kinds(sql: &str) -> Vec<RiskKind> {
         review(sql).into_iter().flat_map(|r| r.findings.into_iter().map(|f| f.kind)).collect()
+    }
+
+    #[test]
+    fn a_change_after_a_with_list_counts() {
+        assert_eq!(kinds("WITH x AS (SELECT 1) DELETE FROM t"), [RiskKind::DeleteWithoutWhere]);
+        assert!(kinds("WITH x AS (SELECT 1 FROM u FOR UPDATE) DELETE FROM t WHERE id = 1").is_empty());
+        assert!(kinds("ALTER TABLE t ALTER a DROP DEFAULT").is_empty());
+    }
+
+    #[test]
+    fn postgres_statements_are_read_by_its_own_rules() {
+        let pg = |sql: &str| review_postgres([sql]).into_iter().flat_map(|r| r.findings).map(|f| f.kind).collect::<Vec<_>>();
+        use RiskKind::*;
+        for sql in [
+            "DELETE FROM \"Shop\".\"orders\"",
+            "/* a /* b */ c */ DELETE FROM t",
+            "--x\nDELETE FROM t",
+            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d WHERE id = 1",
+            "WITH x AS (SELECT 1 WHERE true) DELETE FROM t",
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "EXPLAIN (ANALYZE, BUFFERS) DELETE FROM t",
+            "DO $$ BEGIN IF true THEN DELETE FROM t; END IF; UPDATE t SET a = 1 WHERE id = 2; END $$",
+            "DELETE FROM t USING u",
+        ] {
+            assert_eq!(pg(sql), [DeleteWithoutWhere], "{sql}");
+        }
+        for sql in [
+            "SELECT $$ DELETE FROM t $$",
+            "SELECT a #- '{x}', '\\' FROM t",
+            "EXPLAIN DELETE FROM t",
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $f$ DELETE FROM t $f$",
+            "DELETE FROM t WHERE a = $1",
+            "WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d",
+            "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 1",
+            "ALTER TABLE t ALTER COLUMN a DROP NOT NULL",
+            "SELECT 1 FROM t FOR UPDATE",
+        ] {
+            assert!(pg(sql).is_empty(), "{sql}: {:?}", pg(sql));
+        }
+        assert_eq!(pg("UPDATE t SET a = '\\', b = 'x WHERE id = 1'"), [UpdateWithoutWhere], "a backslash does not escape the quote");
+        assert_eq!(pg("UPDATE t SET a = E'\\' WHERE id = 1'"), [UpdateWithoutWhere], "unless the text starts with E");
+        assert_eq!(pg("DROP OWNED BY bob"), [DropObject]);
+        assert_eq!(pg("DROP MATERIALIZED VIEW v"), [DropObject]);
+        assert_eq!(pg("ALTER TABLE t DROP COLUMN a"), [DropColumn]);
+        assert_eq!(pg("ALTER SYSTEM SET work_mem = '1GB'"), [ServerSetting]);
+        assert_eq!(pg("ALTER ROLE bob SUPERUSER"), [Access]);
+        let severity = |sql: &str| review_postgres([sql])[0].findings[0].severity;
+        assert_eq!(severity("DROP TYPE x"), Severity::Warning);
+        assert_eq!(severity("DROP TYPE x CASCADE"), Severity::Danger);
+        assert!(pg("SELECT $").is_empty() && pg("SELECT $a").is_empty() && pg("/* open").is_empty() && pg("DO").is_empty());
     }
 
     #[test]

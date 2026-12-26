@@ -716,7 +716,8 @@ struct Review {
 #[tauri::command]
 async fn review_sql(state: tauri::State<'_, AppState>, id: i64, database: Option<String>, sql: String) -> Result<Review, String> {
     let (pool, safety) = state.sessions.lock().unwrap().get(&id).map(|s| (s.pool.clone(), s.safety)).ok_or("not connected")?;
-    let risks = myq_sql::review(&sql);
+    // each engine has its own quotes and comments: read the wrong way, a script can hide a DELETE
+    let risks = if pg_of(&state, id).is_some() { myq_postgres::review(&sql) } else { myq_sql::review(&sql) };
     let mut items = Vec::new();
     // a SQLite session has no pool: the review still lists the risks, without a row estimate
     let mut conn = match (&pool, risks.is_empty()) {

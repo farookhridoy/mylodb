@@ -20,6 +20,7 @@ mod import;
 mod roles;
 mod search;
 mod split;
+pub use split::review;
 mod sync;
 mod tls;
 

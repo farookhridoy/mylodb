@@ -567,7 +567,7 @@ export default function App() {
       case "databases": return need(openDatabases);
       case "search_data": return need(() => openSearch(null));
       case "compare": return need(() => (selectedDb ? openCompare(selectedDb) : setStatus("Select a database in the tree first")));
-      case "advisor": return need(() => (selectedDb ? openAdvisor(selectedDb) : setStatus("Select a database in the tree first")));
+      case "advisor": return need(() => (isPg ? setStatus("The index advisor is for MySQL and MariaDB") : selectedDb ? openAdvisor(selectedDb) : setStatus("Select a database in the tree first")));
       case "builder": return need(() => openBuilder(null));
       case "er": return need(() => openEr(null));
       case "structure": return need(() => (selectedDb ? openStructure(selectedDb) : setStatus("Select a database in the tree first")));

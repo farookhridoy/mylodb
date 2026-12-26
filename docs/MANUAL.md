@@ -19,7 +19,7 @@ Version 0.13.0. The same text is inside the app: **Help → User Manual**. Scree
 
 ## 1. Install and first launch
 
-On Windows, download `MyLoDB_<version>_x64-setup.exe` and run it (SmartScreen: **More info**, then **Run anyway**); shortcuts that use ⌘ use Ctrl there. On a Mac, download `MyLoDB_<version>_aarch64.dmg` (Apple Silicon, M1 and later) or `MyLoDB_<version>_x64.dmg` (Intel Mac) from the [Releases page](https://github.com/farookhridoy/mylodb/releases/latest) and drag **MyLoDB** into **Applications**.
+On Windows, download `MyLoDB_<version>_x64-setup.exe` and run it (SmartScreen: **More info**, then **Run anyway**); shortcuts that use ⌘ use Ctrl there. On Linux, take the `.deb`, `.rpm` or AppImage ([how](INSTALL.md#linux)). On a Mac, download `MyLoDB_<version>_aarch64.dmg` (Apple Silicon, M1 and later) or `MyLoDB_<version>_x64.dmg` (Intel Mac) from the [Releases page](https://github.com/farookhridoy/mylodb/releases/latest) and drag **MyLoDB** into **Applications**.
 
 MyLoDB is not signed with a paid Apple Developer certificate, so macOS warns you the first time. This is expected, and you do it once:
 
@@ -39,7 +39,7 @@ Click **+** above the object tree (or **Database → New Database Connection…*
 
 ![The new connection dialog](images/connection-dialog.png)
 
-* **Name, host, port, user, password.** You can also paste a `mysql://user@host/db` or JDBC URL under *Connect by URL*. Passwords are stored in the macOS Keychain, never in the app's database or in logs.
+* **Name, host, port, user, password.** You can also paste a `mysql://user@host/db` or JDBC URL under *Connect by URL*. Passwords are stored in the system's password store (macOS Keychain, Windows Credential Manager, GNOME Keyring or KWallet), never in the app's database or in logs.
 * **Group (folder).** Connections with the same group name are listed together in the picker.
 * **Test** connects once and shows the server version and the TLS cipher, or the server's exact error.
 * **SSH tunnel** (password or private key; the host key is shown for confirmation and a changed key blocks the connection) and **SSL** modes (verify, verify CA, skip verify, client certificates).
@@ -228,7 +228,7 @@ Only tables are compared, not views, routines, triggers or events. It uses the s
 
 ### Saved passwords
 
-Under **Settings → Security → Saved passwords** you choose where connection passwords are kept. The **macOS Keychain** is the default; because MyLoDB is not signed with a paid Apple certificate, macOS asks again for each saved connection after an update. The **encrypted file** moves every saved password out of the Keychain into one file locked by a master password (at least 8 characters; XChaCha20-Poly1305, key from Argon2id). You type it once per session and the Keychain prompts stop. You can change the master password, or move everything back to the Keychain, from the same page. **If you forget the master password the file cannot be opened by anyone**: the unlock window offers to delete it, your connections stay, and you type each password again.
+Under **Settings → Security → Saved passwords** you choose where connection passwords are kept. The system's password store is the default: the macOS Keychain, the Windows Credential Manager, or GNOME Keyring or KWallet on Linux (without one, use the encrypted file). On a Mac, because MyLoDB is not signed with a paid Apple certificate, macOS asks again for each saved connection after an update. The **encrypted file** moves every saved password out of the Keychain into one file locked by a master password (at least 8 characters; XChaCha20-Poly1305, key from Argon2id). You type it once per session and the Keychain prompts stop. You can change the master password, or move everything back to the Keychain, from the same page. **If you forget the master password the file cannot be opened by anyone**: the unlock window offers to delete it, your connections stay, and you type each password again.
 
 ## 8. Backup, restore, import and export
 
@@ -238,7 +238,7 @@ File → **Backup / Restore…** and **Import Data… / Export Data…**.
 * **Restore** runs a `.sql` file, a zip or a folder, streamed from disk, and lists errors with line numbers. **Preview script** shows the counts and the first statements first.
 * **Scheduled jobs** (File → Scheduled Jobs…): backups, exports of a SELECT (CSV, JSON, Excel…) and imports, every day, every week or every few hours, with a log and *Run now*. Backups and exports keep the last N files and delete older files of that job only.
 * **Scheduled imports** (MySQL and MariaDB): CSV, TSV or JSON into a table, columns matched by name; a bad row stops it and nothing changes. *Replace the table's rows* works in one transaction, is refused for a table that foreign keys point at, and an empty file changes nothing. A `.sql` script or `.zip` stops at the first error, and what ran before it stays. By default an unchanged file is not imported again; read-only connections refuse imports.
-* **Run jobs while MyLoDB is closed** (same window, macOS and Windows): the system's scheduler checks every 5 minutes while you are logged in. With the encrypted password file, jobs that need a password wait until you unlock it in MyLoDB.
+* **Run jobs while MyLoDB is closed** (same window; macOS, Windows, and Linux with systemd): the system's scheduler checks every 5 minutes while you are logged in. With the encrypted password file, jobs that need a password wait until you unlock it in MyLoDB.
 * **Compare data** (Database → Compare Data of Two Tables…, or right-click a table): match two tables on a key across any two open MySQL or MariaDB connections; see identical, different, source-only and target-only rows and the SQL that would make the target match; applying is one transaction, asks first (a production target asks for the table name), and deleting target-only rows is a separate tick. Up to a million rows per side; add a condition for more.
 * **Copy a database to another connection** (right-click a database): tables, views and rows are dumped and run on the target under the same or a new name; same-named tables there are replaced after you confirm.
 * **Share connections and snippets** (File → Export / Import Connections and Snippets…): one file for a colleague. Passwords are never written. Importing skips what you already have and renames name clashes.

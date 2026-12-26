@@ -4,7 +4,7 @@
 use myq_core::{Backend, Kind};
 use myq_data::{Assign, CellValue, Change, ColumnFilter, Dest, ExportFormat, ExportOptions, Op, PageSpec, Sort};
 use myq_driver::{ConnConfig, SslMode};
-use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, find_usages, estimate_rows, refresh_view_sql, materialized_views, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
+use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, index_advice, find_usages, estimate_rows, refresh_view_sql, materialized_views, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
 use myq_schema::ddl::{ColumnDef, ColumnDefault, ForeignKeyDef, Generated, IndexColumn, IndexDef, IndexKind, RefAction, TableDef};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -676,6 +676,48 @@ async fn what_uses_a_table_and_how_many_rows_a_change_touches() {
         held.await.unwrap().unwrap();
         let r = b.run(None, &format!("SELECT count(*) FROM {s}.orders")).await.unwrap();
         assert_eq!(r[0].sets[0].rows[0][0].as_deref(), Some("2000"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_index_advisor_finds_what_can_go_and_what_is_missing() {
+    with_schema("advice", |_cfg, b, s| async move {
+        let setup = format!(
+            "SET search_path TO {s};
+             CREATE TABLE customers (id int PRIMARY KEY, email text CONSTRAINT one_email UNIQUE, a int, b int);
+             CREATE INDEX email_again ON customers (email);
+             CREATE INDEX email_pattern ON customers (email text_pattern_ops);
+             CREATE INDEX email_lower ON customers (lower(email));
+             CREATE INDEX email_lower_a ON customers (lower(email), a);
+             CREATE INDEX a_only ON customers (a);
+             CREATE INDEX a_desc ON customers (a DESC NULLS LAST);
+             CREATE INDEX a_b ON customers (a, b);
+             CREATE INDEX a_some ON customers (a) WHERE b > 0;
+             CREATE TABLE orders (id int PRIMARY KEY, customer int CONSTRAINT to_customer REFERENCES customers, x int, y int);
+             CREATE TABLE pairs (x int, y int, PRIMARY KEY (x, y));
+             ALTER TABLE orders ADD CONSTRAINT to_pair FOREIGN KEY (x, y) REFERENCES pairs;
+             CREATE INDEX pair_turned ON orders (y, x);
+             CREATE TABLE parts (id int, v int) PARTITION BY RANGE (id);
+             CREATE TABLE parts_a PARTITION OF parts FOR VALUES FROM (0) TO (10);
+             CREATE INDEX parts_v ON parts (v);
+             CREATE INDEX parts_v_id ON parts (v, id);
+             CREATE TABLE dup (n int); INSERT INTO dup VALUES (1), (1)"
+        );
+        let r = b.run(None, &setup).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        // a build that fails leaves its index behind
+        assert!(b.run(None, &format!("CREATE UNIQUE INDEX CONCURRENTLY broken ON {s}.dup (n)")).await.unwrap()[0].error.is_some());
+        let advice = index_advice(&b, &s).await.unwrap();
+        let mut found: Vec<String> = advice.findings.iter().map(|f| format!("{:?} {}", f.kind, f.index)).collect();
+        found.sort();
+        assert_eq!(found, ["Duplicate email_again", "Invalid broken", "MissingForeignKeyIndex to_customer", "Redundant a_only", "Redundant email_lower", "Redundant parts_v"], "{:?}", advice.findings);
+        assert_eq!(advice.tables, 5);
+        assert!(advice.unused.iter().any(|u| u.1 == "a_b") && !advice.unused.iter().any(|u| u.1 == "one_email" || u.1.ends_with("_pkey")), "{:?}", advice.unused);
+        let fix: String = advice.findings.iter().map(|f| format!("{};\n", f.sql)).collect();
+        let r = b.run(None, &format!("BEGIN; {fix} COMMIT")).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        assert!(index_advice(&b, &s).await.unwrap().findings.is_empty(), "nothing is left to say");
     })
     .await;
 }

@@ -338,6 +338,13 @@ await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "find_us
 await page.click(".usages-dialog button:text-is('Close')");
 ok("a table's uses are listed, and can be narrowed to a column");
 
+// the index advisor opens for a schema
+await page.locator(".tree .db:has-text('shop')").click({ button: "right" });
+await page.click(".ctx >> text=Index advisor…");
+await page.waitForSelector("table[aria-label=Findings]");
+assert.match(await page.locator(".admin-page:has(h2:has-text('Index advisor'))").innerText(), /CREATE INDEX CONCURRENTLY/);
+ok("the index advisor works on a schema");
+
 assert.deepEqual(errors, []);
 await browser.close();
 console.log("ALL POSTGRESQL CHECKS PASSED");

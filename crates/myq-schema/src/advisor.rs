@@ -17,6 +17,8 @@ pub enum FindingKind {
     Duplicate,
     Redundant,
     MissingForeignKeyIndex,
+    /// PostgreSQL: an index whose building failed or has not finished.
+    Invalid,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -574,7 +574,7 @@ export default function App() {
       case "databases": return need(openDatabases);
       case "search_data": return need(() => openSearch(null));
       case "compare": return need(() => (selectedDb ? openCompare(selectedDb) : setStatus("Select a database in the tree first")));
-      case "advisor": return need(() => (isPg ? setStatus("The index advisor is for MySQL and MariaDB") : selectedDb ? openAdvisor(selectedDb) : setStatus("Select a database in the tree first")));
+      case "advisor": return need(() => (selectedDb ? openAdvisor(selectedDb) : setStatus(`Select a ${isPg ? "schema" : "database"} in the tree first`)));
       case "builder": return need(() => openBuilder(null));
       case "er": return need(() => openEr(null));
       case "structure": return need(() => (selectedDb ? openStructure(selectedDb) : setStatus("Select a database in the tree first")));
@@ -1119,6 +1119,7 @@ export default function App() {
         { label: "Search data…", icon: "search", onClick: () => openSearch(d) },
         { label: "ER diagram…", icon: "diagram", onClick: () => openEr(d) },
         { label: "Query builder…", icon: "sql", onClick: () => openBuilder(d) },
+        { label: "Index advisor…", icon: "key", disabled: readOnly, onClick: () => openAdvisor(d) },
         { label: "Compare schemas…", icon: "transfer", disabled: readOnly, onClick: () => openCompare(d) },
         { label: "Copy this schema…", icon: "export", onClick: () => openCopyDatabase(d) },
         { separator: true },
@@ -1477,7 +1478,7 @@ export default function App() {
                 onOpen={(db, table, column, op, text) => openTable(db, table, { [column]: { op, text, text2: "" } })} />
             )}
             {tab.kind === "advisor" && tab.table && (
-              <IndexAdvisorPage key={`${activeId}:${tab.id}`} connectionId={activeId} database={tab.table.db}
+              <IndexAdvisorPage postgres={isPg} key={`${activeId}:${tab.id}`} connectionId={activeId} database={tab.table.db}
                 onApply={(statements, summary) => setPlanDlg({ title: `Index changes: ${tab.table!.db}`, summary, statements, confirmLabel: "Apply changes", after: () => setDbRefresh((n) => n + 1) })} />
             )}
             {tab.kind === "datacompare" && (

@@ -405,6 +405,10 @@ struct IndexAdvice {
 /// indexes the server reports as unused. Nothing is changed.
 #[tauri::command]
 async fn index_advice(state: tauri::State<'_, AppState>, id: i64, db: String) -> Result<IndexAdvice, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        let a = myq_postgres::index_advice(&pg, &db).await.map_err(err)?;
+        return Ok(IndexAdvice { findings: a.findings, unused: a.unused, unused_note: a.unused_note, tables: a.tables });
+    }
     let (defs, _) = read_defs(&state, id, &db).await?;
     let findings = myq_schema::advisor::analyze(&db, &defs);
     let mut c = conn_for(&state, id).await?;

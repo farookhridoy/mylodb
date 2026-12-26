@@ -247,7 +247,7 @@ export const searchApi = {
   /** Stops the search between tables and kills the statement that is running. */
   cancel: async (jobId: string) => { await invoke<void>("cancel_job", { jobId }); await invoke<void>("cancel_query", { runId: jobId }).catch(() => {}); },
 };
-export interface IndexFinding { table: string; kind: "duplicate" | "redundant" | "missing_foreign_key_index"; index: string; detail: string; sql: string }
+export interface IndexFinding { table: string; kind: "duplicate" | "redundant" | "missing_foreign_key_index" | "invalid"; index: string; detail: string; sql: string }
 export interface IndexAdvice { findings: IndexFinding[]; unused: [string, string][]; unused_note: string; tables: number }
 export const adviceApi = { indexes: (id: number, db: string) => invoke<IndexAdvice>("index_advice", { id, db }) };
 /** The visual query builder's spec (mirrors `myq_schema::builder::QuerySpec`). */

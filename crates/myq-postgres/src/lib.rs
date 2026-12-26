@@ -1,6 +1,7 @@
 //! PostgreSQL behind the engine contract (`myq_core::Backend`): connect, browse, run SQL, page and edit rows, export. A connection is to one database; its
 //! **schemas** are what the browser shows where MySQL shows databases.
 
+mod advisor;
 mod admin;
 mod backend;
 mod check;
@@ -35,6 +36,7 @@ pub use designer::{apply_ddl, ddl_statements, read_table_def};
 pub use dump::{dump, is_archive, restore, DumpContent, DumpFormat, DumpOptions, DumpResult, RestoreOptions, RestoreResult};
 pub use er::er_model;
 pub use explain::{estimate_rows, explain};
+pub use advisor::{index_advice, Advice};
 pub use usages::find_usages;
 pub use profile::profile;
 pub use search::search_schema;

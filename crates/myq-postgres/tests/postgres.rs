@@ -4,7 +4,7 @@
 use myq_core::{Backend, Kind};
 use myq_data::{Assign, CellValue, Change, ColumnFilter, Dest, ExportFormat, ExportOptions, Op, PageSpec, Sort};
 use myq_driver::{ConnConfig, SslMode};
-use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
+use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, refresh_view_sql, materialized_views, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
 use myq_schema::ddl::{ColumnDef, ColumnDefault, ForeignKeyDef, Generated, IndexColumn, IndexDef, IndexKind, RefAction, TableDef};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -66,7 +66,7 @@ async fn browse_and_run() {
         let index = b.index(false).await.unwrap();
         assert!(index.iter().all(|n| !n.database.starts_with("pg_")), "system schemas are hidden");
         let mine: Vec<_> = index.iter().filter(|n| n.database == s).map(|n| (n.name.as_str(), format!("{:?}", n.kind))).collect();
-        assert_eq!(mine, [(s.as_str(), "Database".into()), ("Odd name", "Table".into()), ("item", "Table".into()), ("v_item", "View".into()), ("two()", "Function".into())]);
+        assert_eq!(mine, [(s.as_str(), "Database".into()), ("Odd name", "Table".into()), ("item", "Table".into()), ("v_item", "View".into()), ("two()", "Function".into()), ("Odd name_A;b_seq", "Sequence".into())]);
         assert!(b.column_nodes(&s).await.unwrap().iter().any(|n| n.name == "A;b" && n.parent.as_deref() == Some("Odd name")));
 
         let tables = b.tables(&s).await.unwrap();
@@ -528,6 +528,86 @@ async fn functions_triggers_views_and_plans() {
         assert!(explain(&PgBackend::new(ConnConfig { read_only: true, ..cfg }), Some(&s), "SELECT 1", true).await.is_ok());
         let r = b.run(Some(&s), "SELECT count(*) FROM t").await.unwrap();
         assert_eq!(r[0].sets[0].rows[0][0].as_deref(), Some("3000"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sequences_types_extensions_and_refreshing_a_view() {
+    with_schema("kinds", |_cfg, b, s| async move {
+        let setup = format!(
+            "SET search_path TO {s};
+             CREATE TABLE t (id serial PRIMARY KEY, auto int GENERATED ALWAYS AS IDENTITY, n int);
+             CREATE SEQUENCE \"Odd seq\" AS integer INCREMENT BY -5 MINVALUE -100 MAXVALUE 50 START WITH 50 CACHE 3 CYCLE;
+             SELECT nextval('\"Odd seq\"');
+             CREATE TYPE mood AS ENUM ('it''s ok', 'sad', 'b\\s');
+             ALTER TYPE mood ADD VALUE 'fine' BEFORE 'sad';
+             CREATE DOMAIN \"Short\" AS varchar(5) COLLATE \"C\" DEFAULT 'a' NOT NULL CONSTRAINT filled CHECK (VALUE <> '') CHECK (VALUE <> 'x');
+             CREATE TYPE pair AS (\"First one\" numeric(8,2), note text COLLATE \"C\");
+             CREATE TYPE span AS RANGE (SUBTYPE = float8, SUBTYPE_DIFF = float8mi);
+             INSERT INTO t (n) VALUES (1), (2);
+             CREATE MATERIALIZED VIEW mv AS SELECT id, n FROM t WITH NO DATA;
+             CREATE VIEW v AS SELECT 1 AS a"
+        );
+        let r = b.run(None, &setup).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        let index = b.index(false).await.unwrap();
+        let of = |kind: Kind| index.iter().filter(|n| n.database == s && n.kind == kind).map(|n| (n.name.clone(), n.parent.clone())).collect::<Vec<_>>();
+        let mut sequences = of(Kind::Sequence);
+        sequences.sort();
+        assert_eq!(sequences, [("Odd seq".to_string(), None), ("t_id_seq".to_string(), Some("t".to_string()))], "the identity column's own sequence is not listed");
+        let mut types: Vec<String> = of(Kind::Type).into_iter().map(|t| t.0).collect();
+        types.sort();
+        assert_eq!(types, ["Short", "mood", "pair", "span"], "no row types, array types or multiranges");
+        assert!(index.iter().all(|n| n.kind != Kind::Extension || n.name != "plpgsql"), "what lives in pg_catalog is hidden");
+        assert!(b.index(true).await.unwrap().iter().any(|n| n.kind == Kind::Extension && n.name == "plpgsql"));
+
+        // dropped and made again from its script, each comes back the same
+        for (kind, name) in [(Kind::Sequence, "Odd seq"), (Kind::Type, "mood"), (Kind::Type, "Short"), (Kind::Type, "pair"), (Kind::Type, "span")] {
+            let script = object_script(&b, kind, &s, name).await.unwrap();
+            let drop = drop_object_sql(&b, kind, &s, name).await.unwrap();
+            assert_eq!(drop.starts_with("DROP DOMAIN"), name == "Short", "{drop}");
+            for sql in [&drop, &script] {
+                let r = b.run(Some(&s), sql).await.unwrap();
+                assert!(r.iter().all(|r| r.error.is_none()), "{sql}\n{r:?}");
+            }
+            let again = object_script(&b, kind, &s, name).await.unwrap();
+            let sql_of = |t: &str| t.lines().filter(|l| !l.starts_with("--")).collect::<Vec<_>>().join("\n");
+            assert_eq!(sql_of(&again), sql_of(&script));
+            if name == "Odd seq" {
+                assert!(script.contains("-- Last number given out: ") && script.contains("AS integer INCREMENT BY -5 MINVALUE -100 MAXVALUE 50 START WITH 50 CACHE 3 CYCLE"), "{script}");
+            }
+            if name == "mood" {
+                assert!(script.find("'fine'") < script.find("'sad'") && script.contains("'it''s ok'"), "{script}");
+            }
+            if name == "Short" {
+                assert!(script.contains("COLLATE") && script.contains("NOT NULL") && script.matches("CHECK").count() >= 2, "{script}");
+            }
+        }
+        let serial = object_script(&b, Kind::Sequence, &s, "t_id_seq").await.unwrap();
+        assert!(serial.contains(&format!("OWNED BY {s}.t.id;")), "{serial}");
+        let ext = object_script(&b, Kind::Extension, "pg_catalog", "plpgsql").await.unwrap();
+        assert!(ext.contains("CREATE EXTENSION IF NOT EXISTS \"plpgsql\" WITH SCHEMA \"pg_catalog\" VERSION '"), "{ext}");
+        assert_eq!(drop_object_sql(&b, Kind::Extension, "pg_catalog", "plpgsql").await.unwrap(), "DROP EXTENSION \"plpgsql\"");
+        assert!(object_script(&b, Kind::Type, &s, "t").await.is_err(), "a table's row type is not a type of its own");
+        // a sequence that a column uses is refused by the server, not dropped with the column's default
+        let sql = drop_object_sql(&b, Kind::Sequence, &s, "t_id_seq").await.unwrap();
+        assert!(b.run(None, &sql).await.unwrap()[0].error.is_some());
+
+        // an empty view is filled with the plain statement; with a unique index the next refresh keeps it readable
+        let refresh = refresh_view_sql(&b, &s, "mv").await.unwrap();
+        assert!(!refresh.contains("CONCURRENTLY"));
+        let r = b.run(None, &format!("{refresh}; CREATE UNIQUE INDEX ON {s}.mv (id); INSERT INTO {s}.t (n) VALUES (3)")).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        let refresh = refresh_view_sql(&b, &s, "mv").await.unwrap();
+        assert!(refresh.contains("CONCURRENTLY"), "{refresh}");
+        let r = b.run(None, &format!("BEGIN; {refresh}; COMMIT; SELECT count(*) FROM {s}.mv")).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        assert_eq!(r[3].sets[0].rows[0][0].as_deref(), Some("3"));
+        assert!(refresh_view_sql(&b, &s, "v").await.is_err(), "a plain view has nothing to refresh");
+        assert_eq!(materialized_views(&b, &s, &["v".into(), "mv".into()]).await.unwrap(), ["mv"]);
+        let drop = myq_postgres::plan::drop_tables(&s, &[("v".into(), true), ("mv".into(), true)], &["mv".into()]).unwrap().join("\n");
+        assert!(b.run(None, &drop).await.unwrap().iter().all(|r| r.error.is_none()), "{drop}");
     })
     .await;
 }

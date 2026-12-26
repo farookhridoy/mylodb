@@ -38,7 +38,7 @@ pub use profile::profile;
 pub use search::search_schema;
 pub use sync::{apply_sync, continue_numbering, primary_key, read_table};
 pub use overview::table_overview;
-pub use objects::{drop_object_sql, object_script};
+pub use objects::{drop_object_sql, materialized_views, object_script, refresh_view_sql};
 pub use edit::{apply_changes, preview_changes};
 pub use export::{export_query, export_table};
 pub use import::{create_table_for_import, import_csv};

@@ -589,7 +589,7 @@ async fn db_table_stats(state: tauri::State<'_, AppState>, id: i64, db: String) 
     if let Some(pg) = pg_of(&state, id) {
         use myq_core::Backend;
         let rows = pg.tables(&db).await.map_err(err)?;
-        return Ok(rows.into_iter().map(|t| myq_driver::TableStat { name: t.name, bytes: t.bytes, rows: t.rows }).collect());
+        return Ok(rows.into_iter().map(|t| myq_driver::TableStat { name: t.name, bytes: t.bytes, rows: t.rows, kind: t.engine.filter(|k| k != "heap") }).collect());
     }
     myq_driver::table_stats(&session_pool(&state, id)?, &db).await.map_err(err)
 }
@@ -1229,6 +1229,8 @@ enum PlanOp {
     CopyDatabase { src: String, dst: String, with_data: bool, collation: Option<String> },
     RenameDatabase { old: String, new: String, collation: Option<String> },
     DropObject { db: String, kind: Kind, name: String },
+    /// PostgreSQL: run a materialized view's query again.
+    RefreshView { db: String, name: String },
     CreateDatabase { name: String, collation: Option<String> },
     RenameTable { db: String, from: String, to: String },
     RenameRoutine { db: String, kind: Kind, from: String, to: String, definition: String },
@@ -1245,7 +1247,11 @@ async fn build_plan(state: tauri::State<'_, AppState>, id: i64, op: PlanOp) -> R
             PlanOp::CreateDatabase { name, .. } => pp::create_schema(&name),
             PlanOp::DropDatabases { names } => pp::drop_schemas(&names),
             PlanOp::RenameDatabase { old, new, .. } => pp::rename_schema(&old, &new),
-            PlanOp::DropTables { db, objects } => pp::drop_tables(&db, &objects),
+            PlanOp::DropTables { db, objects } => {
+                let views: Vec<String> = objects.iter().filter(|o| o.1).map(|o| o.0.clone()).collect();
+                pp::drop_tables(&db, &objects, &myq_postgres::materialized_views(&pg, &db, &views).await.map_err(err)?)
+            }
+            PlanOp::RefreshView { db, name } => Ok(vec![format!("{};", myq_postgres::refresh_view_sql(&pg, &db, &name).await.map_err(err)?)]),
             PlanOp::EmptyTables { db, objects } => pp::empty_tables(&db, &objects),
             PlanOp::CopyTables { db, copies, with_data } => pp::copy_tables(&db, &myq_postgres::copies_of(&pg, &db, &copies).await.map_err(err)?, with_data),
             PlanOp::RenameTable { db, from, to } => pp::rename_table(&db, &from, &to),
@@ -1284,6 +1290,7 @@ async fn build_plan(state: tauri::State<'_, AppState>, id: i64, op: PlanOp) -> R
             let (tables, _) = tables_of(&src)?;
             p::copy_database(&src, &dst, &tables, with_data, collation.as_deref())
         }
+        PlanOp::RefreshView { .. } => Err("only PostgreSQL has materialized views".into()),
         PlanOp::CreateDatabase { name, collation } => p::create_database(&name, collation.as_deref()),
         PlanOp::DropObject { db, kind, name } => myq_schema::ddl::drop_object_sql(kind, &db, &name).map(|sql| vec![format!("{sql};")]).ok_or_else(|| format!("{kind:?} cannot be dropped this way")),
         PlanOp::RenameRoutine { db, kind, from, to, definition } => p::rename_routine(&db, kind, &from, &to, &definition),

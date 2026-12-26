@@ -7,6 +7,9 @@ export const GROUPS: { kind: Kind; label: string }[] = [
   { kind: "function", label: "Functions" },
   { kind: "trigger", label: "Triggers" },
   { kind: "event", label: "Events" },
+  { kind: "sequence", label: "Sequences" },
+  { kind: "type", label: "Types" },
+  { kind: "extension", label: "Extensions" },
 ];
 
 export interface GroupNode { kind: Kind; label: string; items: Node[] }

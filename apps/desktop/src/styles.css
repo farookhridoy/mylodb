@@ -75,7 +75,7 @@ select { padding-right: 4px; }
 .badge { margin-left: auto; background: var(--badge); color: var(--dim); border-radius: 0; padding: 0; font-size: 11px; }
 .dim { color: var(--dim); }
 .ico-server { color: var(--dim); } .ico-db, .ico-database { color: var(--db-icon); } .ico-table, .ico-group { color: var(--tbl-icon); } .ico-view { color: var(--view-icon); }
-.ico-procedure, .ico-function, .ico-trigger, .ico-event { color: var(--routine-icon); } .ico-pk { color: var(--pk-icon); } .ico-col { color: var(--dim); } .ico-fav { color: var(--pk-icon); }
+.ico-procedure, .ico-function, .ico-trigger, .ico-event, .ico-sequence, .ico-type, .ico-extension { color: var(--routine-icon); } .ico-pk { color: var(--pk-icon); } .ico-col { color: var(--dim); } .ico-fav { color: var(--pk-icon); }
 mark { background: var(--mark); color: inherit; border-radius: 1px; }
 .empty { padding: 16px; color: var(--dim); text-align: center; }
 .error { color: var(--bad-text); padding: 6px 8px; } .error.small { font-size: 12px; }

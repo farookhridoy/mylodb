@@ -12,6 +12,10 @@ pub enum Kind {
     Function,
     Trigger,
     Event,
+    /// PostgreSQL: a sequence, a type someone defined (enum, domain, composite, range) and an installed extension.
+    Sequence,
+    Type,
+    Extension,
     Column,
 }
 
@@ -26,6 +30,9 @@ impl Kind {
             "function" | "func" => Kind::Function,
             "trigger" => Kind::Trigger,
             "event" => Kind::Event,
+            "sequence" | "seq" => Kind::Sequence,
+            "type" | "enum" | "domain" => Kind::Type,
+            "extension" | "ext" => Kind::Extension,
             "column" | "col" => Kind::Column,
             _ => return None,
         })

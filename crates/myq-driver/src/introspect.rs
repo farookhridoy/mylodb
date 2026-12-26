@@ -89,6 +89,9 @@ pub struct TableStat {
     /// Data plus index bytes.
     pub bytes: Option<u64>,
     pub rows: Option<u64>,
+    /// What it is when it is not a plain table or view (`materialized view`, `partitioned`, `foreign`). PostgreSQL only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// One query for all tables of a database, so expanding a database costs one round trip however many tables it has.
@@ -106,6 +109,7 @@ pub async fn table_stats(pool: &Pool, database: &str) -> Result<Vec<TableStat>> 
             name,
             bytes: data.map(|d| d.saturating_add(index.unwrap_or(0))),
             rows,
+            kind: None,
         })
         .collect())
 }
@@ -160,7 +164,7 @@ pub async fn object_definition(pool: &Pool, kind: Kind, database: &str, name: &s
         Kind::Trigger => ("TRIGGER", "SQL Original Statement"),
         Kind::Event => ("EVENT", "Create Event"),
         Kind::Table => ("TABLE", "Create Table"),
-        Kind::Database | Kind::Column => return Ok(None),
+        Kind::Database | Kind::Column | Kind::Sequence | Kind::Type | Kind::Extension => return Ok(None),
     };
     let mut conn = pool.get_conn().await?;
     let ident = |s: &str| format!("`{}`", s.replace('`', "``"));

@@ -623,7 +623,7 @@ pub fn drop_object_sql(kind: crate::filter::Kind, db: &str, name: &str) -> Optio
         Kind::Function => "FUNCTION",
         Kind::Trigger => "TRIGGER",
         Kind::Event => "EVENT",
-        Kind::Database | Kind::Column => return None,
+        Kind::Database | Kind::Column | Kind::Sequence | Kind::Type | Kind::Extension => return None,
     };
     Some(format!("DROP {word} {}", qualified(Some(db), name)))
 }

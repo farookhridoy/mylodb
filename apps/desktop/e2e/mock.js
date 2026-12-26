@@ -50,6 +50,7 @@ const nodes = () => {
     { database: "shop", kind: "table", name: "orders", parent: null },
     ...(window.__droppedObjects || new Set()).has("view:v_orders") ? [] : [{ database: "shop", kind: "view", name: "v_orders", parent: null }],
     { database: "shop", kind: "procedure", name: "p_total", parent: null },
+    ...(window.__extraNodes || []),
     { database: "shop", kind: "function", name: "f_tax", parent: null },
     { database: "shop", kind: "trigger", name: "trg_orders_bi", parent: "orders" },
     { database: "shop", kind: "event", name: "ev_nightly", parent: null },
@@ -382,8 +383,8 @@ const typeOf = ([name, d]) => (name === "id" ? "bigint unsigned" : d === "varcha
 Object.assign(handlers, {
   db_table_stats: (a) => {
     window.__statCalls = (window.__statCalls || []).concat([a.db]);
-    return nodes().filter((n) => n.database === a.db && n.kind === "table")
-      .map((n) => ({ name: n.name, bytes: a.db === "shop" ? SIZES[n.name] ?? 16384 : 16384, rows: a.db === "shop" ? 3 : 0 }));
+    return nodes().filter((n) => n.database === a.db && (n.kind === "table" || window.__statKinds?.[n.name]))
+      .map((n) => ({ ...(window.__statKinds?.[n.name] ? { kind: window.__statKinds[n.name] } : {}), name: n.name, bytes: a.db === "shop" ? SIZES[n.name] ?? 16384 : 16384, rows: a.db === "shop" ? 3 : 0 }));
   },
   table_column_details: (a) => {
     window.__detailCalls = (window.__detailCalls || []).concat([`${a.db}.${a.table}`]);
@@ -412,7 +413,7 @@ Object.assign(handlers, {
   },
   object_definition: (a) => {
     window.__defCalls = (window.__defCalls || []).concat([`${a.kind}:${a.name}`]);
-    const d = a.kind === "table" && meta[a.name] ? `CREATE TABLE \`${a.name}\` (\n  \`id\` bigint unsigned NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (\`id\`)\n) ENGINE=InnoDB` : DEFS[`${a.kind}:${a.name}`];
+    const d = a.kind === "table" && meta[a.name] ? `CREATE TABLE \`${a.name}\` (\n  \`id\` bigint unsigned NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (\`id\`)\n) ENGINE=InnoDB` : (window.__definitions ?? {})[`${a.kind}:${a.name}`] ?? DEFS[`${a.kind}:${a.name}`];
     if (!d) throw "no such object";
     return d;
   },
@@ -534,6 +535,7 @@ Object.assign(handlers, {
       case "copy_tables": return o.copies.flatMap(([f, to]) => [`CREATE TABLE ${t(o.db, to)} LIKE ${t(o.db, f)};`, ...(o.with_data ? [`INSERT INTO ${t(o.db, to)} SELECT * FROM ${t(o.db, f)};`] : [])]);
       case "rename_table": return [`RENAME TABLE ${t(o.db, o.from)} TO ${t(o.db, o.to)};`];
       case "rename_routine": return [o.definition.replace(`${o.kind.toUpperCase()} ${qn(o.from)}`, `${o.kind.toUpperCase()} ${t(o.db, o.to)}`) + ";", `DROP ${o.kind.toUpperCase()} ${t(o.db, o.from)};`];
+      case "refresh_view": return [`REFRESH MATERIALIZED VIEW ${t(o.db, o.name)};`];
       case "drop_object": return [`DROP ${o.kind.toUpperCase()} ${t(o.db, o.name)};`];
       case "create_database": return [`CREATE DATABASE ${qn(o.name)}${o.collation ? " COLLATE " + o.collation : ""};`];
       case "drop_databases": return o.names.map((n) => `DROP DATABASE ${qn(n)};`);

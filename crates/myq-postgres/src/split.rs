@@ -118,12 +118,27 @@ pub fn statement_at(sql: &str, cursor: usize) -> Option<Statement> {
     all.iter().rev().find(|s| s.start <= cursor).or_else(|| all.first()).cloned()
 }
 
+/// The statements of a script that deserve a second look before they run, with the reasons.
+pub fn review(sql: &str) -> Vec<myq_sql::StatementRisk> {
+    let statements = split(sql);
+    myq_sql::review_postgres(statements.iter().map(|s| s.text.as_ref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn texts(sql: &str) -> Vec<String> {
         split(sql).into_iter().map(|s| s.text).collect()
+    }
+
+    #[test]
+    fn a_dangerous_statement_is_found_after_text_only_postgresql_understands() {
+        for before in ["SELECT $$ it's $$", "SELECT $q$ ' $q$", "SELECT '{}'::jsonb #> '{a}'", "UPDATE t SET a = '\\' WHERE id = 1", "SELECT 1 --it's"] {
+            let sql = format!("{before}\n; DELETE FROM customers");
+            let found = review(&sql);
+            assert_eq!((found.len(), found[0].index, found[0].findings[0].kind), (1, 1, myq_sql::RiskKind::DeleteWithoutWhere), "{sql}");
+        }
     }
 
     #[test]

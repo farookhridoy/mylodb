@@ -3,6 +3,8 @@
 ## Unreleased
 
 **Fixed**
+* **PostgreSQL: the warning before a dangerous statement could miss one.** After text that only PostgreSQL understands (`$$ it's $$`, the `#>` operator, a backslash at the end of a string) a `DELETE` without `WHERE` or a `DROP` ran without the question, on production connections too. It now also sees them inside `WITH`, `EXPLAIN ANALYZE` and `DO` blocks, and knows `DROP OWNED`, `DROP … CASCADE`, `ALTER SYSTEM` and roles. In 0.12.0.
+* MySQL and MariaDB: `WITH … DELETE` and `WITH … UPDATE` without `WHERE` are warned about too.
 * SSL mode *Verify CA* (MySQL and MariaDB) now ignores the host name as it says, so it connects to a server whose certificate was signed by your authority but does not name the host, such as the certificate MySQL generates for itself. The authority is still checked. This closes the known issue of 0.12.0.
 * Data compare took two very large whole numbers (over 15 digits) for equal when only their last digits differed, and did not sync them. All engines.
 * Schema compare drops a table that references another one before that other table.

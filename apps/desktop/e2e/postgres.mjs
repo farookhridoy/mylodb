@@ -208,17 +208,32 @@ assert.doesNotMatch(await page.locator(".pg-roles [aria-label='SQL to run']").in
 ok("roles are listed, changed and created through a previewed SQL");
 
 // schemas page and structure page
-await page.click("header.topbar button:has-text('Databases')");
+await page.click("header.topbar button:has-text('Schemas')");
 await page.waitForSelector(".admin-page h2:text-is('Schemas')");
 assert.equal(await page.locator("select[aria-label='Collation'], [aria-label='Collation']").count(), 0, "no collation choice for a schema");
 await page.fill("input[aria-label='New schema name']", "audit");
 await page.click(".admin-page button:text-is('Create')");
 await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "build_plan" && c.args.op.op === "create_database"));
 assert.deepEqual((await calls("build_plan")).at(-1).op, { op: "create_database", name: "audit", collation: null });
+assert.match(await page.locator(".admin-page tfoot").innerText(), /\d+ schemas/);
+await page.waitForSelector(".preview-dialog h3:has-text('Create schema audit')");
+assert.equal(await page.locator(".preview-dialog label:has-text('foreign key checks')").count(), 0, "SET FOREIGN_KEY_CHECKS is MySQL's");
 ok("the Schemas page creates a schema without a collation");
 
 // search, diagram, builder, compare and copy are reached from the schema's menu
 await page.click(".overlay button:text-is('Cancel')");
+
+// a run that fails says that nothing was changed
+await page.evaluate(() => { window.__planError = "cannot drop: other objects depend on it"; });
+await page.check("input[aria-label='Select shop']");
+await page.click(".admin-page button:has-text('Drop')");
+await page.waitForSelector(".preview-dialog h3:has-text('Drop 1 schema')");
+await page.click(".preview-dialog button.danger");
+await page.waitForSelector(".preview-dialog .banner.warn:has-text('Nothing was changed')");
+await page.click(".preview-dialog button:text-is('Close')");
+await page.evaluate(() => { window.__planError = null; });
+ok("a failed run says that the server undid it");
+
 const schemaMenu = async (entry) => {
   await page.locator(".row-item:has-text('shop')").first().click({ button: "right" });
   await page.click(`.ctx >> text=${entry}`);
@@ -233,6 +248,9 @@ await schemaMenu("ER diagram");
 await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "er_model"));
 await schemaMenu("Query builder");
 await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "er_model").length > 1);
+const box = page.locator("input[aria-label='Name'], .compare-pickers input, input[type=text], input:not([type])").first();
+await box.focus();
+assert.deepEqual(await box.evaluate((i) => ["autocorrect", "autocapitalize", "spellcheck"].map((n) => i.getAttribute(n))), ["off", "off", "false"], "macOS must not correct what is typed");
 ok("data search, the diagram and the query builder open for a schema");
 
 await schemaMenu("Compare schemas");
@@ -257,6 +275,23 @@ const copied = (await calls("copy_database")).at(-1);
 assert.deepEqual([copied.sourceId, copied.sourceDb, copied.targetId, copied.targetDb, copied.withData], [8, "shop", 8, "shop_copy", true]);
 await page.click(".copydb-dialog button:text-is('Close')");
 ok("schemas and data are compared, and a schema is copied but never over another");
+
+// PostgreSQL's own processes are neither slow nor something to stop
+await page.evaluate(() => { window.__procs = [
+  { id: 21, user: "app", host: "10.0.0.5", db: "shop", command: "active", time: 9, state: null, info: "SELECT 1" },
+  { id: 22, user: "app", host: "10.0.0.5", db: "shop", command: "idle", time: 900, state: "Client: ClientRead", info: "SELECT 2" },
+  { id: 23, user: "", host: "local", db: null, command: "checkpointer", time: 900, state: "Activity: CheckpointerMain", info: null }]; });
+await page.click("header.topbar button:has-text('Server')");
+await page.click(".server-tools button:text-is('Processes')");
+await page.waitForSelector(".proc-grid tr.slow:has-text('SELECT 1')");
+assert.equal(await page.locator(".proc-grid tbody tr").count(), 1);
+await page.uncheck(".proc label:has-text('Hide idle and background') input");
+await page.waitForSelector(".proc-grid tr:has-text('checkpointer')");
+assert.equal(await page.locator(".proc-grid tr.slow").count(), 1);
+assert.equal(await page.locator(".proc-grid tr:has-text('checkpointer') button:not([disabled])").count(), 0);
+await page.click(".server-tools button:text-is('Maintenance')");
+assert.equal(await page.locator(".server-tools select").first().inputValue(), "shop", "the selected schema comes first");
+ok("background processes are told apart, and maintenance starts on the selected schema");
 
 assert.deepEqual(errors, []);
 await browser.close();

@@ -43,7 +43,7 @@ const POINTS = 150; // 5 minutes at 2 s
 
 const windowLabel = (s: number) => (s >= 90 ? `${Math.round(s / 60 * 10) / 10} min` : `${Math.round(s)} s`);
 
-function Chart({ def, data, seconds }: { def: ChartDef; data: Record<string, (number | null)[]>; seconds: number }) {
+function Chart({ def, data, seconds, waiting }: { def: ChartDef; /** No sample has arrived yet. */ waiting: boolean; data: Record<string, (number | null)[]>; seconds: number }) {
   const present = def.series.filter((x) => data[x.key]?.some((v) => v !== null));
   const [hover, setHover] = useState<number | null>(null);
   const W = 560, H = 130, L = 46, R = 8, T = 8, B = 18;
@@ -57,7 +57,7 @@ function Chart({ def, data, seconds }: { def: ChartDef; data: Record<string, (nu
   return (
     <div className="chart" data-chart={def.id}>
       <h4>{def.title}</h4>
-      {present.length === 0 ? <div className="dim small">This server does not report {def.series.map((x) => x.key).join(", ")}.</div> : (
+      {present.length === 0 ? <div className="dim small">{waiting ? "Waiting for the first samples…" : <>This server does not report {def.series.map((x) => x.key).join(", ")}.</>}</div> : (
         <>
           <svg viewBox={`0 0 ${W} ${H}`} width="100%" onMouseLeave={() => setHover(null)}
                onMouseMove={(e) => { const r = e.currentTarget.getBoundingClientRect(); const rel = ((e.clientX - r.left) / r.width) * W; const len = Math.max(...present.map((p) => data[p.key].length)); const sp = Math.min(POINTS, Math.max(len, 2)) - 1; const i = Math.round(((rel - L) / (W - L - R)) * sp); setHover(i >= 0 && i < len ? i : null); }}>
@@ -126,7 +126,7 @@ export default function StatusCharts({ id, postgres }: { id: number; postgres?: 
       </div>
       {error && <div className="error">{error}</div>}
       {samples === 0 && !error && <div className="dim">Collecting the first samples…</div>}
-      <div className="chart-grid-layout">{CHARTS_SHOWN.map((c) => <Chart key={c.id} def={c} data={data} seconds={every / 1000} />)}</div>
+      <div className="chart-grid-layout">{CHARTS_SHOWN.map((c) => <Chart waiting={samples === 0} key={c.id} def={c} data={data} seconds={every / 1000} />)}</div>
     </div>
   );
 }

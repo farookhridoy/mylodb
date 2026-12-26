@@ -20,6 +20,8 @@ export default function PreviewDialog(props: {
   /** Whether the switch is offered (not for operations where it makes no sense). */
   foreignKeySwitch?: boolean;
   confirmLabel?: string;
+  /** The statements run in one transaction, so a failure leaves nothing changed (PostgreSQL). */
+  atomic?: boolean;
   onCancel(): void;
   onRun(statements: string[]): Promise<StatementResult[]>;
   /** Called once the run finished without error (refresh the browser, close tabs…). */
@@ -71,6 +73,7 @@ export default function PreviewDialog(props: {
               ))}</li>)}
           </ul>
         )}
+        {failed && props.atomic && <div className="banner warn" role="status">Nothing was changed: the statements run in one transaction, and the server undid the ones before the error.</div>}
         {error && <div className="banner bad">{error}</div>}
         <div className="actions">
           <button onClick={() => navigator.clipboard?.writeText(text).catch(() => {})} title="Copy the SQL"><Icon name="copy" /> Copy</button>

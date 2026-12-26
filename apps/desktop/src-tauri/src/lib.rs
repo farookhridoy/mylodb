@@ -437,7 +437,7 @@ fn build_query(state: tauri::State<AppState>, id: i64, spec: myq_schema::builder
 #[tauri::command]
 async fn schema_compare(state: tauri::State<'_, AppState>, source_id: i64, source_db: String, target_id: i64, target_db: String) -> Result<SchemaCompareResult, String> {
     if source_id == target_id && source_db == target_db {
-        return Err("choose two different databases".into());
+        return Err(format!("choose two different {}", if pg_of(&state, source_id).is_some() { "schemas" } else { "databases" }));
     }
     if let Some((source, target)) = pg_pair(&state, source_id, target_id)? {
         let (diff, warnings) = myq_postgres::compare_schemas(&source, &source_db, &target, &target_db).await?;

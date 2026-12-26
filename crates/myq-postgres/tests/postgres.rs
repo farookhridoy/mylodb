@@ -670,6 +670,7 @@ async fn server_tools_read_the_statistics_views() {
     with_schema("admin", |cfg, b, s| async move {
         let info = server_info(&b).await.unwrap();
         assert!(!info.version.is_empty() && info.max_connections > 0 && info.port as u16 == cfg.port, "{}", info.version);
+        assert!(!info.hostname.contains('/'), "an address, not a network: {}", info.hostname);
         let home = server_home(&b).await.unwrap();
         assert!(!home.account.is_empty() && home.schemas >= 1);
 
@@ -686,6 +687,7 @@ async fn server_tools_read_the_statistics_views() {
         let list = process_list(&b).await.unwrap();
         assert!(list.self_id > 0);
         assert!(list.processes.iter().any(|p| p.id == pid as u64 && p.command == "idle in transaction"), "{:?}", list.processes.iter().map(|p| (p.id, &p.command)).collect::<Vec<_>>());
+        assert!(list.processes.iter().all(|p| !p.host.contains('/')));
         assert!(kill(&b, list.self_id, myq_admin::KillKind::Connection).await.is_err());
         kill(&b, pid as u64, myq_admin::KillKind::Connection).await.unwrap();
         assert!(client.simple_query("SELECT 1").await.is_err());

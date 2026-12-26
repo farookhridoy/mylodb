@@ -248,7 +248,7 @@ let procs = [
 let statusCalls = 0;
 Object.assign(handlers, {
   server_info: () => ({ version: "9.7.2", version_comment: "MySQL Community Server", hostname: "mac", port: 3306, datadir: "/data/", charset: "utf8mb4", collation: "utf8mb4_0900_ai_ci", sql_mode: "STRICT_TRANS_TABLES", time_zone: "SYSTEM", max_connections: 151, uptime_seconds: 93784, ssl_cipher: null }),
-  process_list: () => { window.__plCalls = (window.__plCalls || 0) + 1; return { processes: JSON.parse(JSON.stringify(procs)), self_id: 99 }; },
+  process_list: () => { window.__plCalls = (window.__plCalls || 0) + 1; return { processes: JSON.parse(JSON.stringify(window.__procs || procs)), self_id: 99 }; },
   sqlite_maintain: (a) => ({ integrity: "Integrity check: ok. The file is sound.", foreign_keys: "Foreign key check: no violations.", vacuum: "VACUUM done: 4.00 MB → 3.10 MB (0.90 MB freed)" }[a.op] ?? `${a.op} done.`),
   schedules_list: () => (window.__sched ?? []).map((s) => ({ ...s, next_run: s.enabled ? "2026-11-26 03:00:00" : null, running: false })),
   background_jobs_status: () => ({ supported: true, enabled: !!window.__bg, every_minutes: 5 }),

@@ -20,7 +20,7 @@ export const PG_STATUS: Record<string, string> = {
   Innodb_buffer_pool_read_requests: "blks_total", Innodb_rows_read: "tup_read", Innodb_rows_inserted: "tup_inserted", Innodb_rows_updated: "tup_updated", Innodb_rows_deleted: "tup_deleted",
 };
 
-export default function ServerTools(props: { connectionId: number; nodes: Node[]; postgres?: boolean }) {
+export default function ServerTools(props: { connectionId: number; nodes: Node[]; /** The database or schema selected in the browser. */ database?: string | null; postgres?: boolean }) {
   const [tab, setTab] = useState<Tab>("overview");
   const names: [Tab, string][] = [["overview", "Overview"], ["charts", "Charts"], ["processes", "Processes"], [props.postgres ? "variables" : "variables", props.postgres ? "Settings" : "Variables"], ["status", "Status"], ["maintenance", "Maintenance"], ["logs", props.postgres ? "Top statements" : "Logs"]];
   return (
@@ -29,10 +29,10 @@ export default function ServerTools(props: { connectionId: number; nodes: Node[]
       <div className="st-body">
         {tab === "overview" && <Overview id={props.connectionId} postgres={props.postgres} />}
         {tab === "charts" && <StatusCharts id={props.connectionId} postgres={props.postgres} />}
-        {tab === "processes" && <Processes id={props.connectionId} />}
+        {tab === "processes" && <Processes id={props.connectionId} postgres={props.postgres} />}
         {tab === "variables" && <Variables id={props.connectionId} postgres={props.postgres} />}
         {tab === "status" && <Status id={props.connectionId} />}
-        {tab === "maintenance" && <MaintenanceTab id={props.connectionId} nodes={props.nodes} postgres={props.postgres} />}
+        {tab === "maintenance" && <MaintenanceTab id={props.connectionId} nodes={props.nodes} database={props.database} postgres={props.postgres} />}
         {tab === "logs" && (props.postgres ? <TopStatements id={props.connectionId} postgres /> : <Logs id={props.connectionId} />)}
       </div>
     </div>
@@ -106,7 +106,11 @@ function Overview({ id, postgres }: { id: number; postgres?: boolean }) {
 
 // ---------------------------------------------------------------- processes
 
-function Processes({ id }: { id: number }) {
+const isIdle = (p: Process) => p.command === "Sleep" || p.command === "idle";
+/** One of PostgreSQL's own processes (checkpointer, WAL writer, I/O worker…): it has no database, and its command is its name instead of a session's state. */
+const isBackground = (p: Process) => p.db === null && !/^(active|idle|fastpath|disabled)/.test(p.command);
+
+function Processes({ id, postgres }: { id: number; postgres?: boolean }) {
   const [rows, setRows] = useState<Process[]>([]);
   const [selfId, setSelfId] = useState(0);
   const [auto, setAuto] = useState(true);
@@ -129,10 +133,10 @@ function Processes({ id }: { id: number }) {
     const f = filter.toLowerCase();
     return rows
       .filter((p) => p.id !== selfId)
-      .filter((p) => !hideSleep || (p.command !== "Sleep" && p.command !== "idle"))
+      .filter((p) => !hideSleep || !(isIdle(p) || (postgres && isBackground(p))))
       .filter((p) => !f || [p.user, p.host, p.db, p.command, p.state, p.info].some((v) => (v ?? "").toLowerCase().includes(f)))
       .sort((a, b) => b.time - a.time);
-  }, [rows, hideSleep, filter, selfId]);
+  }, [rows, hideSleep, filter, selfId, postgres]);
   const current = rows.find((p) => p.id === sel);
 
   const doKill = async () => {
@@ -148,7 +152,7 @@ function Processes({ id }: { id: number }) {
         <label className="check"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Auto refresh</label>
         <Select value={every} onChange={(e) => setEvery(Number(e.target.value))}>{[1000, 2000, 5000, 10000].map((n) => <option key={n} value={n}>{n / 1000} s</option>)}</Select>
         <button onClick={load}>⟳</button>
-        <label className="check"><input type="checkbox" checked={hideSleep} onChange={(e) => setHideSleep(e.target.checked)} /> Hide idle</label>
+        <label className="check"><input type="checkbox" checked={hideSleep} onChange={(e) => setHideSleep(e.target.checked)} /> {postgres ? "Hide idle and background" : "Hide idle"}</label>
         <input placeholder="Filter user, db, SQL…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <label className="check">Slow after <input className="cell-input narrow" type="number" value={slowAfter} onChange={(e) => setSlowAfter(Number(e.target.value))} /> s</label>
         <span className="grow" /><span className="dim">{shown.length} process(es)</span>
@@ -161,12 +165,12 @@ function Processes({ id }: { id: number }) {
             <thead><tr><th>Id</th><th>User</th><th>Host</th><th>DB</th><th>Command</th><th>Time</th><th>State</th><th>Info</th><th /></tr></thead>
             <tbody>
               {shown.map((p) => (
-                <tr key={p.id} className={`${p.id === sel ? "row-selected" : ""} ${p.command !== "Sleep" && p.time >= slowAfter ? "slow" : ""}`} onClick={() => setSel(p.id)}>
+                <tr key={p.id} className={`${p.id === sel ? "row-selected" : ""} ${!isIdle(p) && !(postgres && isBackground(p)) && p.time >= slowAfter ? "slow" : ""}`} onClick={() => setSel(p.id)}>
                   <td>{p.id}</td><td>{p.user}</td><td>{p.host}</td><td>{p.db ?? ""}</td><td>{p.command}</td><td className="num">{p.time}s</td><td>{p.state ?? ""}</td>
                   <td className="info">{(p.info ?? "").replace(/\s+/g, " ").slice(0, 160)}</td>
                   <td className="kill">
-                    <button className="mini" title="Stop the running statement, keep the connection" disabled={p.command === "Sleep"} onClick={(e) => { e.stopPropagation(); setConfirm({ p, kind: "query" }); }}>Stop query</button>
-                    <button className="mini danger-text" title="Close the connection" onClick={(e) => { e.stopPropagation(); setConfirm({ p, kind: "connection" }); }}>Kill</button>
+                    <button className="mini" title="Stop the running statement, keep the connection" disabled={isIdle(p) || (postgres && isBackground(p))} onClick={(e) => { e.stopPropagation(); setConfirm({ p, kind: "query" }); }}>Stop query</button>
+                    <button className="mini danger-text" title="Close the connection" disabled={postgres && isBackground(p)} onClick={(e) => { e.stopPropagation(); setConfirm({ p, kind: "connection" }); }}>Kill</button>
                   </td>
                 </tr>
               ))}
@@ -309,9 +313,9 @@ function Status({ id }: { id: number }) {
 
 // ---------------------------------------------------------------- maintenance
 
-function MaintenanceTab({ id, nodes, postgres }: { id: number; nodes: Node[]; postgres?: boolean }) {
+function MaintenanceTab({ id, nodes, database, postgres }: { id: number; nodes: Node[]; database?: string | null; postgres?: boolean }) {
   const dbs = useMemo(() => nodes.filter((n) => n.kind === "database").map((n) => n.name), [nodes]);
-  const [db, setDb] = useState(dbs[0] ?? "");
+  const [db, setDb] = useState(database && dbs.includes(database) ? database : dbs[0] ?? "");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [op, setOp] = useState<Maintenance["op"]>(postgres ? "analyze" : "check");
   const [checkOpt, setCheckOpt] = useState<CheckOption | "">("");

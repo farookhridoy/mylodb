@@ -24,6 +24,8 @@ export function useBrowserMeta(connectionId: number | null) {
   // requests in flight or done, so two renders never ask twice; cleared by reset()
   const asked = useRef(new Set<string>());
   const generation = useRef(0);
+  // a reset gives `ensureStats` and `ensureDetails` a new identity: whatever is open on screen depends on them and asks again
+  const [version, setVersion] = useState(0);
 
   const reset = useCallback(() => {
     generation.current++;
@@ -31,6 +33,7 @@ export function useBrowserMeta(connectionId: number | null) {
     setStats({});
     setDetails({});
     setIndexes({});
+    setVersion((v) => v + 1);
   }, []);
 
   const ensureStats = useCallback((db: string) => {
@@ -40,7 +43,7 @@ export function useBrowserMeta(connectionId: number | null) {
     api.tableStats(connectionId, db)
       .then((rows) => gen === generation.current && setStats((s) => ({ ...s, [db]: Object.fromEntries(rows.map((r) => [r.name, r])) })))
       .catch(() => asked.current.delete(`s\0${db}`)); // sizes are decoration: retry on next expand, never block the tree
-  }, [connectionId]);
+  }, [connectionId, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ensureDetails = useCallback((db: string, table: string) => {
     const key = `${db}\0${table}`;
@@ -55,7 +58,7 @@ export function useBrowserMeta(connectionId: number | null) {
     api.columnDetails(connectionId, db, table)
       .then((cols) => gen === generation.current && setDetails((d) => ({ ...d, [key]: cols })))
       .catch((e) => { if (gen === generation.current) { asked.current.delete(`c\0${key}`); setDetails((d) => ({ ...d, [key]: { error: String(e) } })); } });
-  }, [connectionId]);
+  }, [connectionId, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return { stats, details, indexes, ensureStats, ensureDetails, reset };
 }

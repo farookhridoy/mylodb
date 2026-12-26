@@ -4,7 +4,7 @@
 use myq_core::{Backend, Kind};
 use myq_data::{Assign, CellValue, Change, ColumnFilter, Dest, ExportFormat, ExportOptions, Op, PageSpec, Sort};
 use myq_driver::{ConnConfig, SslMode};
-use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, index_advice, find_usages, estimate_rows, refresh_view_sql, materialized_views, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
+use myq_postgres::{apply_role, drop_role_sql, grant_statements, grants_of, list_roles, role_statements, Grant, Role, kill, maintain, process_list, server_home, server_info, set_setting, settings, status, top_statements, dump, is_archive, restore, DumpFormat, DumpOptions, RestoreOptions, apply_ddl, ddl_statements, drop_object_sql, explain, object_script, error_log, slow_log, replication, index_advice, find_usages, estimate_rows, refresh_view_sql, materialized_views, read_table_def, apply_changes, count_rows, estimate_count, export_query, export_table, fetch_cell, fetch_page, lookup, preview_changes, probe, table_meta, CancelToken, PgBackend};
 use myq_schema::ddl::{ColumnDef, ColumnDefault, ForeignKeyDef, Generated, IndexColumn, IndexDef, IndexKind, RefAction, TableDef};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -718,6 +718,37 @@ async fn the_index_advisor_finds_what_can_go_and_what_is_missing() {
         let r = b.run(None, &format!("BEGIN; {fix} COMMIT")).await.unwrap();
         assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
         assert!(index_advice(&b, &s).await.unwrap().findings.is_empty(), "nothing is left to say");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_log_is_read_and_replication_is_described() {
+    with_schema("logs", |_cfg, b, s| async move {
+        let on: bool = b.run(None, "SHOW logging_collector").await.unwrap()[0].sets[0].rows[0][0].as_deref() == Some("on");
+        if on {
+            let marker = format!("no_such_{s}");
+            let _ = b.run(None, &format!("SELECT\n  * FROM \"{marker}\"")).await.unwrap();
+            let r = b.run(None, &format!("SET log_min_duration_statement = 0; SELECT '{marker} slow',\n  pg_sleep(0.05); RESET log_min_duration_statement")).await.unwrap();
+            assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let lines = error_log(&b, 50, &["Error".into()], &marker).await.unwrap();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].level == "ERROR" && lines[0].time.starts_with("20") && lines[0].text.contains("does not exist") && lines[0].text.contains("STATEMENT: SELECT\n  * FROM"), "{lines:?}");
+            let slow = slow_log(&b, 50, &format!("{marker} slow")).await.unwrap();
+            assert!(slow.iter().any(|q| q.sql_text.contains("pg_sleep") && q.query_time.starts_with("0.0")), "{slow:?}");
+        } else {
+            let e = error_log(&b, 10, &[], "").await.unwrap_err().0;
+            assert!(e.contains("logging_collector"), "{e}");
+        }
+        let r = b.run(None, &format!("CREATE TABLE {s}.t (id int); CREATE PUBLICATION {s}_pub FOR TABLE {s}.t")).await.unwrap();
+        assert!(r.iter().all(|r| r.error.is_none()), "{r:?}");
+        let parts = replication(&b).await.unwrap();
+        b.run(None, &format!("DROP PUBLICATION {s}_pub")).await.unwrap();
+        assert!(parts.iter().all(|p| !p.note.starts_with("Not available")), "{parts:?}");
+        assert_eq!(parts[0].grid.rows[0][0].as_deref(), Some("primary"));
+        let published = parts.iter().find(|p| p.title.starts_with("Publications")).unwrap();
+        assert!(published.grid.rows.iter().any(|r| r[0].as_deref() == Some(&format!("{s}_pub")) && r[2].as_deref() == Some("1") && r[3].as_deref() == Some("insert, update, delete, truncate")), "{published:?}");
     })
     .await;
 }

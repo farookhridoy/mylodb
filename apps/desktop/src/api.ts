@@ -439,6 +439,7 @@ export const serverApi = {
   logSettings: (id: number) => invoke<LogSettings>("log_settings", { id }),
   errorLog: (id: number, limit: number, levels: string[], search: string) => invoke<LogLine[]>("error_log", { id, limit, levels, search }),
   topStatements: (id: number, sort: string, limit: number, search: string) => invoke<TopStatement[]>("top_statements", { id, sort, limit, search }),
+  pgReplication: (id: number) => invoke<PgReplicationSection[]>("pg_replication", { id }),
   slowLog: (id: number, limit: number, search: string) => invoke<SlowQuery[]>("slow_log", { id, limit, search }),
   binaryLogs: (id: number) => invoke<BinaryLog[]>("binary_logs", { id }),
   binlogEvents: (id: number, file: string, fromPos: number, limit: number) => invoke<BinlogEvent[]>("binlog_events", { id, file, fromPos, limit }),
@@ -567,6 +568,7 @@ export interface SourcePreview {
   first: { file: string; line: number; text: string }[]; errors: string[];
 }
 export interface Grid { columns: string[]; rows: (string | null)[][] }
+export interface PgReplicationSection { title: string; grid: Grid; note: string }
 export interface ServerCatalog { engines: Grid; charsets: Grid; replication: Grid; replication_note: string | null }
 
 // ---- PostgreSQL backup and restore (pg_dump, pg_restore, psql) ----

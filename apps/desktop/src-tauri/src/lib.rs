@@ -2311,12 +2311,25 @@ async fn log_settings(state: tauri::State<'_, AppState>, id: i64) -> Result<myq_
 
 #[tauri::command]
 async fn error_log(state: tauri::State<'_, AppState>, id: i64, limit: u32, levels: Vec<String>, search: String) -> Result<Vec<myq_admin::LogLine>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::error_log(&pg, limit, &levels, &search).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::error_log(&mut c, limit, &levels, &search).await.map_err(err)
 }
 
+/// Who replicates from and to a PostgreSQL server, and what its replication slots keep back.
+#[tauri::command]
+async fn pg_replication(state: tauri::State<'_, AppState>, id: i64) -> Result<Vec<myq_postgres::Section>, String> {
+    let pg = pg_of(&state, id).ok_or("this page is for PostgreSQL")?;
+    myq_postgres::replication(&pg).await.map_err(err)
+}
+
 #[tauri::command]
 async fn slow_log(state: tauri::State<'_, AppState>, id: i64, limit: u32, search: String) -> Result<Vec<myq_admin::SlowQuery>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::slow_log(&pg, limit, &search).await.map_err(err);
+    }
     let mut c = conn_for(&state, id).await?;
     myq_admin::slow_log(&mut c, limit, &search).await.map_err(err)
 }
@@ -3179,6 +3192,7 @@ pub fn run() {
             log_settings,
             error_log,
             slow_log,
+            pg_replication,
             top_statements,
             sqlite_maintain,
             find_usages,

@@ -4,12 +4,13 @@ import Icon from "./Icon";
 import {
   serverApi, type BinaryLog, type BinlogEvent, type CheckOption, type KillKind, type LogLine, type LogSettings, type Maintenance,
   type MaintenanceRow, type Node, type Process, type ServerInfo, type SlowQuery, type TopStatement, type Variable, type VarScope,
+  type PgReplicationSection,
 } from "./api";
 import { ConfirmDialog } from "./SidePanels";
 import { usePoll } from "./usePoll";
 import StatusCharts from "./StatusCharts";
 
-type Tab = "overview" | "charts" | "processes" | "variables" | "status" | "maintenance" | "logs";
+type Tab = "overview" | "charts" | "processes" | "variables" | "status" | "maintenance" | "logs" | "replication";
 
 const fmtUptime = (s: number) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return `${d ? d + "d " : ""}${h}h ${m}m`; };
 const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${Math.round(n)} B`);
@@ -22,7 +23,7 @@ export const PG_STATUS: Record<string, string> = {
 
 export default function ServerTools(props: { connectionId: number; nodes: Node[]; /** The database or schema selected in the browser. */ database?: string | null; postgres?: boolean }) {
   const [tab, setTab] = useState<Tab>("overview");
-  const names: [Tab, string][] = [["overview", "Overview"], ["charts", "Charts"], ["processes", "Processes"], [props.postgres ? "variables" : "variables", props.postgres ? "Settings" : "Variables"], ["status", "Status"], ["maintenance", "Maintenance"], ["logs", props.postgres ? "Top statements" : "Logs"]];
+  const names: [Tab, string][] = [["overview", "Overview"], ["charts", "Charts"], ["processes", "Processes"], [props.postgres ? "variables" : "variables", props.postgres ? "Settings" : "Variables"], ["status", "Status"], ["maintenance", "Maintenance"], ["logs", "Logs"], ...(props.postgres ? [["replication", "Replication"] as [Tab, string]] : [])];
   return (
     <div className="server-tools">
       <div className="dz-tabs">{names.map(([t, label]) => <button key={t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>{label}</button>)}</div>
@@ -33,7 +34,8 @@ export default function ServerTools(props: { connectionId: number; nodes: Node[]
         {tab === "variables" && <Variables id={props.connectionId} postgres={props.postgres} />}
         {tab === "status" && <Status id={props.connectionId} />}
         {tab === "maintenance" && <MaintenanceTab id={props.connectionId} nodes={props.nodes} database={props.database} postgres={props.postgres} />}
-        {tab === "logs" && (props.postgres ? <TopStatements id={props.connectionId} postgres /> : <Logs id={props.connectionId} />)}
+        {tab === "logs" && <Logs id={props.connectionId} postgres={props.postgres} />}
+        {tab === "replication" && <Replication id={props.connectionId} />}
       </div>
     </div>
   );
@@ -379,27 +381,29 @@ function MaintenanceTab({ id, nodes, database, postgres }: { id: number; nodes: 
 
 // ---------------------------------------------------------------- logs
 
-function Logs({ id }: { id: number }) {
+function Logs({ id, postgres }: { id: number; postgres?: boolean }) {
   const [sub, setSub] = useState<"error" | "slow" | "top" | "binary" | "settings">("error");
   const [settings, setSettings] = useState<LogSettings | null>(null);
   const reloadSettings = useCallback(() => serverApi.logSettings(id).then(setSettings).catch(() => {}), [id]);
-  useEffect(() => { reloadSettings(); }, [reloadSettings]);
+  useEffect(() => { if (!postgres) reloadSettings(); }, [reloadSettings, postgres]);
   return (
     <div className="logs">
       <div className="result-tabs sub">
-        {([["error", "Error log"], ["slow", "Slow queries"], ["top", "Top statements"], ["binary", "Binary logs"], ["settings", "Settings"]] as const).map(([t, l]) => <button key={t} className={sub === t ? "active" : ""} onClick={() => setSub(t)}>{l}</button>)}
+        {([["error", "Error log"], ["slow", "Slow queries"], ["top", "Top statements"], ["binary", "Binary logs"], ["settings", "Settings"]] as const).filter(([t]) => !postgres || (t !== "binary" && t !== "settings")).map(([t, l]) => <button key={t} className={sub === t ? "active" : ""} onClick={() => setSub(t)}>{l}</button>)}
       </div>
-      {sub === "error" && <ErrorLog id={id} />}
-      {sub === "slow" && <SlowLog id={id} />}
-      {sub === "top" && <TopStatements id={id} />}
+      {sub === "error" && <ErrorLog id={id} postgres={postgres} />}
+      {sub === "slow" && <SlowLog id={id} postgres={postgres} />}
+      {sub === "top" && <TopStatements id={id} postgres={postgres} />}
       {sub === "binary" && <BinaryLogs id={id} />}
       {sub === "settings" && <LogSettingsView id={id} s={settings} reload={reloadSettings} />}
     </div>
   );
 }
 
-function ErrorLog({ id }: { id: number }) {
-  const [levels, setLevels] = useState<string[]>(["System", "Error", "Warning"]);
+const LEVEL_CLASS: Record<string, string> = { FATAL: "error", PANIC: "error" };
+
+function ErrorLog({ id, postgres }: { id: number; postgres?: boolean }) {
+  const [levels, setLevels] = useState<string[]>(postgres ? ["Error", "Warning"] : ["System", "Error", "Warning"]);
   const [search, setSearch] = useState("");
   const [lines, setLines] = useState<LogLine[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -410,20 +414,20 @@ function ErrorLog({ id }: { id: number }) {
   return (
     <div className="vars">
       <div className="dg-toolbar">
-        {["System", "Error", "Warning", "Note"].map((l) => <label key={l} className="check"><input type="checkbox" checked={levels.includes(l)} onChange={(e) => setLevels(e.target.checked ? [...levels, l] : levels.filter((x) => x !== l))} /> {l}</label>)}
+        {(postgres ? ["Error", "Warning", "Log"] : ["System", "Error", "Warning", "Note"]).map((l) => <label key={l} className="check"><input type="checkbox" checked={levels.includes(l)} onChange={(e) => setLevels(e.target.checked ? [...levels, l] : levels.filter((x) => x !== l))} /> {l}</label>)}
         <input placeholder="Search text…" value={search} onChange={(e) => setSearch(e.target.value)} /><button onClick={load}>⟳</button>
       </div>
       {note && <div className="banner">{note}</div>}
       <div className="dg-scroll">
         <table className="grid logtable"><thead><tr><th>Time</th><th>Level</th><th>Source</th><th>Message</th></tr></thead>
-          <tbody>{(lines ?? []).map((l, i) => <tr key={i} className={`lvl-${l.level.toLowerCase()}`}><td>{l.time}</td><td>{l.level}</td><td>{l.source}</td><td className="msg">{l.text}</td></tr>)}</tbody></table>
+          <tbody>{(lines ?? []).map((l, i) => <tr key={i} className={`lvl-${LEVEL_CLASS[l.level] ?? l.level.toLowerCase()}`}><td>{l.time}</td><td>{l.level}</td><td>{l.source}</td><td className="msg">{l.text}</td></tr>)}</tbody></table>
         {lines?.length === 0 && !note && <div className="empty">No log entries match</div>}
       </div>
     </div>
   );
 }
 
-function SlowLog({ id }: { id: number }) {
+function SlowLog({ id, postgres }: { id: number; postgres?: boolean }) {
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState<SlowQuery[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -434,8 +438,8 @@ function SlowLog({ id }: { id: number }) {
       <div className="dg-toolbar"><input placeholder="Search SQL…" value={search} onChange={(e) => setSearch(e.target.value)} /><button onClick={load}>⟳</button></div>
       {note && <div className="banner">{note}</div>}
       <div className="dg-scroll">
-        <table className="grid logtable"><thead><tr><th>Started</th><th>Time</th><th>Lock</th><th>Sent</th><th>Examined</th><th>DB</th><th>User</th><th>SQL</th></tr></thead>
-          <tbody>{(rows ?? []).map((r, i) => <tr key={i}><td>{r.start_time}</td><td className="num">{r.query_time}</td><td className="num">{r.lock_time}</td><td className="num">{r.rows_sent}</td><td className="num">{r.rows_examined}</td><td>{r.db}</td><td>{r.user_host}</td><td className="msg">{r.sql_text}</td></tr>)}</tbody></table>
+        <table className="grid logtable"><thead><tr><th>{postgres ? "Finished" : "Started"}</th><th>Time</th>{!postgres && <><th>Lock</th><th>Sent</th><th>Examined</th><th>DB</th></>}<th>User</th><th>SQL</th></tr></thead>
+          <tbody>{(rows ?? []).map((r, i) => <tr key={i}><td>{r.start_time}</td><td className="num">{r.query_time}</td>{!postgres && <><td className="num">{r.lock_time}</td><td className="num">{r.rows_sent}</td><td className="num">{r.rows_examined}</td><td>{r.db}</td></>}<td>{r.user_host}</td><td className="msg">{r.sql_text}</td></tr>)}</tbody></table>
         {rows?.length === 0 && !note && <div className="empty">No slow queries recorded</div>}
       </div>
     </div>
@@ -473,6 +477,30 @@ function TopStatements({ id, postgres }: { id: number; postgres?: boolean }) {
             </tr>))}</tbody></table>
         {rows?.length === 0 && !note && <div className="empty">No statements recorded yet</div>}
       </div>
+    </div>
+  );
+}
+
+/** PostgreSQL: who follows this server, what it follows, and the slots that keep its write-ahead log. */
+function Replication({ id }: { id: number }) {
+  const [parts, setParts] = useState<PgReplicationSection[] | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const load = useCallback(() => serverApi.pgReplication(id).then((p) => { setParts(p); setNote(null); }).catch((e) => setNote(String(e))), [id]);
+  useEffect(() => { load(); }, [load]);
+  return (
+    <div className="replication">
+      <div className="dg-toolbar"><button onClick={load} title="Reload">⟳ Refresh</button><span className="dim small">A slot that is not in use keeps its write-ahead log until the disk is full: drop slots nothing will use again.</span></div>
+      {note && <div className="banner bad">{note}</div>}
+      {!parts && !note && <div className="empty">Loading…</div>}
+      {parts?.map((p) => (
+        <section key={p.title}>
+          <h3>{p.title}</h3>
+          {p.grid.rows.length === 0 ? <p className="dim small">{p.note}</p> : p.grid.rows.length === 1 && p.grid.columns.length > 4
+            ? <table className="info kv" aria-label={p.title}><tbody>{p.grid.columns.map((c, i) => p.grid.rows[0][i] !== null && <tr key={c}><th>{c}</th><td>{p.grid.rows[0][i]}</td></tr>)}</tbody></table>
+            : <table className="info admin-table" aria-label={p.title}><thead><tr>{p.grid.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
+                <tbody>{p.grid.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{v ?? ""}</td>)}</tr>)}</tbody></table>}
+        </section>
+      ))}
     </div>
   );
 }

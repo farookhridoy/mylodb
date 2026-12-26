@@ -9,7 +9,7 @@ page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
 const no = (reason) => ({ available: false, reason });
 const yes = { available: true, reason: null };
 const caps = { flavor: "postgres", schemas: yes, routines: yes, triggers: yes, events: no("PostgreSQL has no scheduled events"), users: yes,
-  replication: no("not yet"), explain_analyze: yes, read_only_session: yes, row_estimates: yes, server_tools: yes,
+  replication: yes, explain_analyze: yes, read_only_session: yes, row_estimates: yes, server_tools: yes,
   dump_restore: yes, data_export: yes, writes: yes };
 const extra = [{ id: 8, name: "Pg shop", color: "#4f8cff", engine: "postgres", host: "127.0.0.1", port: 5432, user: "postgres", database: "shop", ssl: "disabled" }];
 await page.addInitScript({ content: `localStorage.setItem('mylodb.tourDone','1'); window.__extraConns = ${JSON.stringify(extra)}; window.__caps = ${JSON.stringify(caps)};\n` + fs.readFileSync(new URL("./mock.js", import.meta.url), "utf8") });
@@ -176,7 +176,7 @@ ok("CSV import runs against a schema's table");
 // server tools
 await page.click("header.topbar button:has-text('Server')");
 await page.waitForSelector(".server-tools .dz-tabs");
-assert.deepEqual(await page.locator(".server-tools .dz-tabs button").allInnerTexts(), ["Overview", "Charts", "Processes", "Settings", "Status", "Maintenance", "Top statements"]);
+assert.deepEqual(await page.locator(".server-tools .dz-tabs button").allInnerTexts(), ["Overview", "Charts", "Processes", "Settings", "Status", "Maintenance", "Logs", "Replication"]);
 assert.match(await page.locator(".overview .cards").first().innerText(), /PostgreSQL/);
 await page.click(".server-tools .dz-tabs button:has-text('Maintenance')");
 assert.deepEqual(await page.locator(".maint select option").allInnerTexts().then((t) => t.filter((x) => /ANALYZE|VACUUM|CHECK|REPAIR/.test(x))), ["ANALYZE", "VACUUM (ANALYZE)"]);
@@ -344,6 +344,17 @@ await page.click(".ctx >> text=Index advisor…");
 await page.waitForSelector("table[aria-label=Findings]");
 assert.match(await page.locator(".admin-page:has(h2:has-text('Index advisor'))").innerText(), /CREATE INDEX CONCURRENTLY/);
 ok("the index advisor works on a schema");
+
+// logs in PostgreSQL's words, and the replication page
+await page.click("header.topbar button:has-text('Server')");
+await page.click(".server-tools .dz-tabs button:text-is('Logs')");
+assert.deepEqual(await page.locator(".logs .result-tabs button").allInnerTexts(), ["Error log", "Slow queries", "Top statements"]);
+await page.waitForSelector(".logtable tr:has-text('Disk almost full')");
+assert.deepEqual(await page.locator(".logs .dg-toolbar label").allInnerTexts().then((l) => l.map((x) => x.trim())), ["Error", "Warning", "Log"]);
+await page.click(".server-tools .dz-tabs button:text-is('Replication')");
+await page.waitForSelector("table[aria-label='Replication slots'] tr:has-text('old_standby')");
+assert.match(await page.locator(".replication").innerText(), /does not follow a primary/);
+ok("the log and the replication status have pages");
 
 assert.deepEqual(errors, []);
 await browser.close();

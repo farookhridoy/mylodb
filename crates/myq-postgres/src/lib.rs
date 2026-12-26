@@ -19,6 +19,8 @@ mod edit;
 mod export;
 mod grid;
 mod import;
+mod logs;
+mod replication;
 mod roles;
 mod search;
 mod split;
@@ -37,6 +39,8 @@ pub use dump::{dump, is_archive, restore, DumpContent, DumpFormat, DumpOptions, 
 pub use er::er_model;
 pub use explain::{estimate_rows, explain};
 pub use advisor::{index_advice, Advice};
+pub use logs::{error_log, slow_log};
+pub use replication::{replication, Section};
 pub use usages::find_usages;
 pub use profile::profile;
 pub use search::search_schema;

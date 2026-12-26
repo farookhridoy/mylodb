@@ -39,7 +39,7 @@ export function applyTheme(pref: ThemePref): "light" | "dark" {
   return r;
 }
 
-/** The user's choice (System follows macOS) and the theme actually in effect. */
+/** The user's choice (System follows the computer) and the theme actually in effect. */
 export function useTheme() {
   const [pref, setPrefState] = useState<ThemePref>(loadPref);
   const [resolved, setResolved] = useState<"light" | "dark">(() => applyTheme(loadPref()));

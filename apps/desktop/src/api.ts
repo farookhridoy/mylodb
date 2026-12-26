@@ -304,9 +304,13 @@ export interface TableInfo {
   is_view: boolean; engine: string | null; collation: string | null; charset: string | null; auto_increment: number | null; comment: string; partitioned: boolean;
   row_format: string | null; rows: number | null; avg_row_length: number | null; data_length: number | null; index_length: number | null; data_free: number | null;
   created: string | null; updated: string | null;
+  /** What the object is, in words, and who owns it (PostgreSQL). */
+  kind?: string | null; owner?: string | null;
+  /** Further statistics, shown as they are. */
+  facts?: [string, string][];
 }
 export interface ColumnFull { name: string; ordinal: number; column_type: string; nullable: boolean; key: string; default: string | null; extra: string; comment: string }
-export interface ConstraintInfo { name: string; kind: string; columns: string[] }
+export interface ConstraintInfo { name: string; kind: string; columns: string[]; definition?: string | null }
 /** `schema`/`table`/`columns` are the referencing side; `ref_*` the referenced side. */
 export interface ForeignKeyInfo { name: string; schema: string; table: string; columns: string[]; ref_schema: string; ref_table: string; ref_columns: string[]; on_update: string; on_delete: string }
 export interface TriggerInfo { name: string; timing: string; event: string; statement: string }

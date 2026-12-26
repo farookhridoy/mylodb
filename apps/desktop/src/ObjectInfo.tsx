@@ -31,7 +31,8 @@ function TableFacts({ connectionId, db, table }: { connectionId: number; db: str
   if (!o) return <div className={error ? "error small" : "empty small"}>{error ?? "Loading…"}</div>;
   const i = o.info;
   const rows: [string, string | null][] = [
-    [i.is_view ? "Type" : "Engine", i.is_view ? "View" : i.engine],
+    [i.is_view || i.kind ? "Type" : "Engine", i.kind ?? (i.is_view ? "View" : i.engine)],
+    ["Owner", i.owner ?? null],
     ["Rows (estimate)", i.rows?.toLocaleString() ?? null],
     ["Size", i.data_length === null ? null : formatBytes((i.data_length ?? 0) + (i.index_length ?? 0))],
     ["Collation", i.collation],

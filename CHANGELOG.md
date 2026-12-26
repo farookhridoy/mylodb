@@ -22,6 +22,8 @@ PostgreSQL, parts two, three and four.
 * **Schemas and Structure pages**: create, rename and drop schemas, and copy, empty, drop, rename, prefix, vacuum and analyze tables, each previewed first. The Home page works too.
 * **Faster paging**: a table with a primary key of integers, text, dates or UUIDs is paged by key position, so a page far into a very large table is as fast as the first.
 * **SQL editor**: PostgreSQL colouring and keywords, and **Format** works.
+* **Properties** and **Diagram** views of a table: columns, constraints with their rules, indexes, keys in both directions, triggers, partitions, sizes and scan counts, and a script that makes the table again. Also for views and materialized views.
+* The **Data dictionary**, the **Info** tab and the sizes in the tree work on PostgreSQL.
 * **Profile**: the time of each step of a SELECT on its own, with the blocks and rows it went through.
 * **Mistakes are underlined** as you type. The server parses each statement without running it, so syntax and names are checked by PostgreSQL itself.
 * **Data search**, the **ER diagram** and the **query builder** work on a schema.

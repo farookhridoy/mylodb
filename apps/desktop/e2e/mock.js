@@ -429,6 +429,7 @@ const fkRel = { name: "fk1", schema: "shop", table: "orders", columns: ["custome
 Object.assign(handlers, {
   table_overview: (a) => {
     window.__overviewCalls = (window.__overviewCalls || []).concat([`${a.db}.${a.table}`]);
+    if (window.__overview) return window.__overview;
     const m = meta[a.table];
     if (a.db !== "shop" || !m) return { info: { is_view: false, engine: null, collation: null, charset: null, auto_increment: null, comment: "", partitioned: false, row_format: null, rows: null, avg_row_length: null, data_length: null, index_length: null, data_free: null, created: null, updated: null }, columns: [], indexes: [], constraints: [], outgoing: [], incoming: [], triggers: [], partitions: [], ddl: null };
     const isOrders = a.table === "orders";

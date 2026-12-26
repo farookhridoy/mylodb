@@ -134,4 +134,6 @@ Next engine: SQL Server.
 
 Part three added CSV import (`import.rs`: the file is read with the MySQL import's reader, every value travels as text and is cast on the server, `SAVEPOINT`s isolate bad rows), server tools (`admin.rs`, in the shapes of the MySQL tools so the same pages show them), roles (`roles.rs`, pure statement builders and a diff of privileges), the Schemas and Structure statements (`plan.rs`) and keyset paging in `grid.rs`.
 
+`overview.rs` fills the Properties and Diagram views; the CREATE script is put together from `pg_get_constraintdef`, `pg_get_indexdef` and the like with an empty search path, so every name in it is complete.
+
 Part four added data search (`search.rs`, one scan per table with `count(*) FILTER`), the diagram's model (`er.rs`), Profile (`profile.rs`, each plan step's own time from `EXPLAIN ANALYZE`), error underlining (`check.rs`: each statement is *prepared* in a read-only transaction, so the server's parser finds the mistakes and nothing runs), schema compare (`compare.rs`, which gives `myq_schema::compare` its statements through the `TableSql` trait), data compare (`sync.rs`, with `myq_transfer`'s engine-neutral diff) and schema copy (`copy.rs`: the dump runs under the original name and the server renames the schema in the same transaction, so SQL text is never rewritten).

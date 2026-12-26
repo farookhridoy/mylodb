@@ -53,12 +53,46 @@ assert.match(ran.sql, /FROM "[^"]+"\."orders" LIMIT 1000/);
 assert.doesNotMatch(ran.sql, /`/);
 ok("a table is read with a SELECT quoted for PostgreSQL");
 
-// the grid opens, with only the Data view, and copies rows as PostgreSQL SQL
+// the grid opens, and copies rows as PostgreSQL SQL
 await page.locator(".row-item.leaf:has-text('orders')").first().dblclick();
 await page.waitForSelector("table.dg tbody tr");
-assert.deepEqual((await page.locator(".subtabs button").allInnerTexts()).map((t) => t.trim()), ["Data"]);
+assert.deepEqual((await page.locator(".subtabs button").allInnerTexts()).map((t) => t.trim()), ["Properties", "Data", "Diagram"]);
 assert.equal(await page.locator("select[aria-label='Foreign key checks']").count(), 0);
-ok("a table opens in the data grid, without the views and switches PostgreSQL does not have");
+ok("a table opens in the data grid, without the switches PostgreSQL does not have");
+
+// Properties say what PostgreSQL says (type and owner, not engine and charset), and the diagram draws the keys
+await page.evaluate(() => {
+  const col = (name, i, column_type, key, extra) => ({ name, ordinal: i, column_type, nullable: false, key, default: null, extra, comment: "" });
+  const fk = { name: "orders_customer_fkey", schema: "shop", table: "orders", columns: ["customer_id"], ref_schema: "shop", ref_table: "customers", ref_columns: ["id"], on_update: "NO ACTION", on_delete: "CASCADE" };
+  window.__overview = {
+    info: { is_view: false, engine: null, collation: null, charset: null, auto_increment: null, comment: "", partitioned: false, row_format: null, rows: 1234, avg_row_length: 80, data_length: 98304, index_length: 16384, data_free: null, created: null, updated: null,
+      kind: "table", owner: "ann", facts: [["Dead rows", "1500"], ["Last vacuum", "never"]] },
+    columns: [col("id", 1, "bigint", "PRI", "identity, always"), col("customer_id", 2, "bigint", "MUL", "")],
+    indexes: [{ name: "PRIMARY", unique: true, kind: "BTREE", columns: ["id"] }],
+    constraints: [{ name: "orders_total_check", kind: "CHECK", columns: ["total"], definition: "CHECK (total > 0)" }],
+    outgoing: [fk], incoming: [], triggers: [], partitions: [], ddl: 'CREATE TABLE "shop"."orders" (\n  "id" bigint GENERATED ALWAYS AS IDENTITY NOT NULL\n)',
+  };
+});
+await page.click(".subtabs button:has-text('Properties')");
+await page.waitForSelector(".props-head");
+assert.deepEqual((await page.locator(".props-head label").allInnerTexts()).map((t) => t.trim()), ["Table name", "Type", "Owner", "Partitioned", "Description"]);
+assert.equal(await page.locator(".props-head label:has-text('Owner') input").inputValue(), "ann");
+assert.equal(await page.locator(".props-pane tbody tr:first-child td:nth-child(5) svg").count(), 1, "an identity column numbers itself");
+await page.click(".props-nav button:has-text('Constraints')");
+assert.match(await page.locator(".props-pane").innerText(), /CHECK \(total > 0\)/);
+await page.click(".props-nav button:has-text('Statistics')");
+const stats = await page.locator(".props-pane").innerText();
+assert.match(stats, /Dead rows\s+1,500/);
+assert.doesNotMatch(stats, /MySQL|Row format/);
+await page.click(".props-nav button:has-text('DDL')");
+assert.match(await page.locator(".props-pane pre").innerText(), /GENERATED ALWAYS AS IDENTITY/);
+await page.click(".subtabs button:has-text('Diagram')");
+await page.waitForSelector(".dgm-edge");
+assert.equal(await page.locator(".dgm-box").count(), 2);
+await page.evaluate(() => { window.__overview = undefined; });
+await page.click(".subtabs button:has-text('Data')");
+await page.waitForSelector("table.dg tbody tr");
+ok("Properties and Diagram show a PostgreSQL table");
 
 // the designer uses PostgreSQL's types, offers no MySQL options, and keeps columns where they are
 await page.locator(".row-item.leaf:has-text('orders')").first().click({ button: "right" });
@@ -199,7 +233,6 @@ await schemaMenu("ER diagram");
 await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "er_model"));
 await schemaMenu("Query builder");
 await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === "er_model").length > 1);
-assert.equal((await calls("table_overview")).length, 0, "no MySQL page is read for PostgreSQL");
 ok("data search, the diagram and the query builder open for a schema");
 
 await schemaMenu("Compare schemas");

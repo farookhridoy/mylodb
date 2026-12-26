@@ -586,6 +586,11 @@ fn session_pool(state: &tauri::State<'_, AppState>, id: i64) -> Result<Pool, Str
 /// Sizes and row estimates of a database's tables (one query), for the object browser.
 #[tauri::command]
 async fn db_table_stats(state: tauri::State<'_, AppState>, id: i64, db: String) -> Result<Vec<myq_driver::TableStat>, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        use myq_core::Backend;
+        let rows = pg.tables(&db).await.map_err(err)?;
+        return Ok(rows.into_iter().map(|t| myq_driver::TableStat { name: t.name, bytes: t.bytes, rows: t.rows }).collect());
+    }
     myq_driver::table_stats(&session_pool(&state, id)?, &db).await.map_err(err)
 }
 
@@ -604,6 +609,9 @@ async fn table_index_details(state: tauri::State<'_, AppState>, id: i64, db: Str
 /// Everything the table Properties and Diagram views show.
 #[tauri::command]
 async fn table_overview(state: tauri::State<'_, AppState>, id: i64, db: String, table: String) -> Result<myq_driver::TableOverview, String> {
+    if let Some(pg) = pg_of(&state, id) {
+        return myq_postgres::table_overview(&pg, &db, &table).await;
+    }
     myq_driver::table_overview(&session_pool(&state, id)?, &db, &table).await.map_err(err)
 }
 

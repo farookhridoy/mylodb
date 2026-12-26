@@ -22,7 +22,7 @@ export default function DataDictionary(props: { connectionId: number; db: string
           <h2 className="print-only">{props.db}</h2>
           {docs?.map(({ name, o }) => (
             <section key={name} className="dict-table">
-              <h4>{name} <span className="dim small">{o.info.engine ?? ""}{o.info.comment ? ` · ${o.info.comment}` : ""}</span></h4>
+              <h4>{name} <span className="dim small">{o.info.kind ?? o.info.engine ?? ""}{o.info.comment ? ` · ${o.info.comment}` : ""}</span></h4>
               <table className="info">
                 <thead><tr><th>Column</th><th>Type</th><th>Null</th><th>Key</th><th>Default</th><th>Extra</th><th>Comment</th></tr></thead>
                 <tbody>{o.columns.map((c) => (

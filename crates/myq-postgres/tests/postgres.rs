@@ -1157,3 +1157,73 @@ async fn a_script_runs_in_the_chosen_schema_or_not_at_all() {
     })
     .await
 }
+
+#[tokio::test]
+async fn a_tables_properties_and_a_script_that_makes_it_again() {
+    with_schema("overview", |_, b, s| async move {
+        let other = format!("{s}_x");
+        let run = |sql: String| { let b = b.clone(); async move { let r = b.run(None, &sql).await.unwrap(); assert!(r.iter().all(|r| r.error.is_none()), "{:?}", r.iter().filter_map(|r| r.error.clone()).collect::<Vec<_>>()); } };
+        run(format!(
+            "SET search_path TO {s};
+             CREATE TYPE mood AS ENUM ('ok', 'sad');
+             CREATE TABLE \"Main\" (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, n serial, code varchar(8) COLLATE \"C\" UNIQUE, \"m d\" mood DEFAULT 'ok', price numeric(8,2) NOT NULL DEFAULT 1.5 CHECK (price > 0),
+                twice numeric GENERATED ALWAYS AS (price * 2) STORED, up bigint REFERENCES \"Main\"(id) ON DELETE SET NULL) WITH (fillfactor = 80);
+             CREATE INDEX main_low ON \"Main\" (lower(code)) INCLUDE (n) WHERE price > 2;
+             COMMENT ON TABLE \"Main\" IS 'it''s \\ main'; COMMENT ON COLUMN \"Main\".\"m d\" IS 'how';
+             CREATE FUNCTION trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+             CREATE TRIGGER t1 BEFORE INSERT OR UPDATE ON \"Main\" FOR EACH ROW EXECUTE FUNCTION trg();
+             CREATE TABLE part (id bigint, day date NOT NULL, main bigint REFERENCES \"Main\"(id) ON UPDATE CASCADE, PRIMARY KEY (id, day)) PARTITION BY RANGE (day);
+             CREATE INDEX part_main ON part (main);
+             CREATE TRIGGER t2 AFTER INSERT ON part FOR EACH ROW EXECUTE FUNCTION trg();
+             CREATE TABLE part_a PARTITION OF part FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+             CREATE TABLE part_b PARTITION OF part DEFAULT;
+             CREATE TABLE child (part_id bigint, part_day date, FOREIGN KEY (part_id, part_day) REFERENCES part (id, day));
+             CREATE TABLE empty ();
+             INSERT INTO \"Main\" (code) SELECT 'c' || i FROM generate_series(1, 50) i; INSERT INTO part SELECT i, date '2026-05-01', 1 FROM generate_series(1, 30) i;
+             CREATE VIEW v AS SELECT id, code FROM \"Main\"; CREATE MATERIALIZED VIEW mv AS SELECT id FROM \"Main\"; CREATE UNIQUE INDEX mv_id ON mv (id);
+             ANALYZE \"Main\"; ANALYZE part"
+        ))
+        .await;
+        let get = |t: &'static str| { let (b, s) = (b.clone(), s.clone()); async move { myq_postgres::table_overview(&b, &s, t).await.unwrap() } };
+
+        let o = get("Main").await;
+        assert_eq!((o.info.kind.as_deref(), o.info.rows, o.info.comment.as_str()), (Some("table"), Some(50), "it's \\ main"));
+        assert!(o.info.owner.is_some() && o.info.data_length > Some(0) && o.info.index_length > Some(0), "{:?}", o.info);
+        assert!(o.info.facts.iter().any(|(k, v)| k == "Storage options" && v == "fillfactor=80"));
+        let extra = |n: &str| o.columns.iter().find(|c| c.name == n).unwrap().extra.clone();
+        assert_eq!((extra("id"), extra("n"), extra("twice")), ("identity, always".into(), "auto_increment".into(), "generated, stored".into()));
+        assert_eq!(o.columns.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["PRI", "", "UNI", "", "", "", ""]);
+        let low = o.indexes.iter().find(|i| i.name == "main_low").unwrap();
+        assert!(low.columns[0].starts_with("lower(") && low.kind.contains("includes n") && low.kind.contains("where price > "), "{low:?}");
+        assert!(o.constraints.iter().any(|c| c.kind == "CHECK" && c.columns == ["price"] && c.definition.as_deref().is_some_and(|d| d.contains("price >"))));
+        assert_eq!((o.outgoing.len(), o.outgoing[0].on_delete.as_str()), (1, "SET NULL"), "the table points at itself");
+        // the key of the partitioned table counts once, not once per partition
+        assert_eq!(o.incoming.iter().map(|f| f.table.as_str()).collect::<Vec<_>>(), ["Main", "part"]);
+        assert_eq!((o.triggers[0].timing.as_str(), o.triggers[0].event.as_str()), ("BEFORE", "INSERT, UPDATE"));
+
+        let p = get("part").await;
+        assert_eq!((p.info.kind.as_deref(), p.info.partitioned, p.info.rows, p.partitions.len()), (Some("partitioned table"), true, Some(30), 2));
+        assert!(p.info.data_length > Some(0), "the partitions' sizes are added up");
+        assert_eq!((p.outgoing.len(), p.incoming.len()), (1, 1));
+        let c = get("child").await;
+        assert_eq!((c.outgoing.len(), c.outgoing[0].columns.clone()), (1, vec!["part_id".to_string(), "part_day".into()]));
+        assert_eq!(get("part_a").await.info.kind.as_deref(), Some("partition"));
+        assert_eq!(get("v").await.info.kind.as_deref(), Some("view"));
+        assert!(get("nope").await.columns.is_empty());
+
+        // the scripts, run in another schema, make tables with the same properties
+        let mut script = String::new();
+        for t in ["Main", "part", "part_a", "part_b", "child", "empty", "v", "mv"] {
+            script += &format!("{};\n", get(t).await.ddl.unwrap());
+        }
+        run(format!("DROP SCHEMA IF EXISTS {other} CASCADE; CREATE SCHEMA {other}; CREATE TYPE {other}.mood AS ENUM ('ok', 'sad'); CREATE FUNCTION {other}.trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$")).await;
+        run(script.replace(&s, &other)).await;
+        for t in ["Main", "part", "part_a", "part_b", "child", "empty", "v", "mv"] {
+            let (a, z) = (get(t).await, myq_postgres::table_overview(&b, &other, t).await.unwrap());
+            assert_eq!(z.ddl.unwrap().replace(&other, &s), a.ddl.unwrap(), "{t}");
+            assert_eq!((z.constraints.len(), z.triggers.len(), z.indexes), (a.constraints.len(), a.triggers.len(), a.indexes), "{t}");
+        }
+        run(format!("DROP SCHEMA {other} CASCADE")).await;
+    })
+    .await;
+}

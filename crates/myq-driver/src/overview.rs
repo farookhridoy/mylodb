@@ -25,6 +25,11 @@ pub struct TableInfo {
     pub data_free: Option<u64>,
     pub created: Option<String>,
     pub updated: Option<String>,
+    /// What the object is, in words, where the engine tells kinds of table apart (PostgreSQL). None: the engine column says it.
+    pub kind: Option<String>,
+    pub owner: Option<String>,
+    /// Further statistics to show as they are.
+    pub facts: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -45,6 +50,8 @@ pub struct Constraint {
     /// `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY` or `CHECK`.
     pub kind: String,
     pub columns: Vec<String>,
+    /// The rule as SQL, where the server gives it.
+    pub definition: Option<String>,
 }
 
 /// A foreign key. `schema`/`table`/`columns` are the referencing side, `ref_*` the referenced side.
@@ -156,6 +163,7 @@ pub async fn table_overview(pool: &Pool, database: &str, table: &str) -> Result<
             updated: cell(&r, 12),
             charset: None,
             collation: collation.clone(),
+            ..Default::default()
         };
         if let Some(c) = collation {
             let cs: Option<Option<String>> = conn.exec_first("SELECT CHARACTER_SET_NAME FROM information_schema.COLLATIONS WHERE COLLATION_NAME = ?", (c.as_str(),)).await?;
@@ -206,7 +214,7 @@ pub async fn table_overview(pool: &Pool, database: &str, table: &str) -> Result<
             (database, table),
         )
         .await?;
-    o.constraints = tc.into_iter().map(|(name, kind)| Constraint { columns: cols_of.get(&name).cloned().unwrap_or_default(), name, kind }).collect();
+    o.constraints = tc.into_iter().map(|(name, kind)| Constraint { columns: cols_of.get(&name).cloned().unwrap_or_default(), name, kind, definition: None }).collect();
 
     // ---- foreign keys, both directions
     let rules_rows: Vec<(String, String, String, String, String)> = conn

@@ -675,8 +675,6 @@ export default function App() {
   /** Open a table's data in a grid tab; an existing unfiltered tab for the same table is reused. */
   /// Open (or reuse) a table's tab, optionally on a given view (Properties / Data / Diagram).
   const openTable = (database: string, table: string, filters?: GridView["filters"], view?: QueryTab["view"]) => {
-    // only the data view exists for PostgreSQL so far
-    if (isPg) view = "data";
     if (!filters) {
       const existing = tabs.find((t) => isTable(t) && t.table?.db === database && t.table.name === table && Object.keys(t.grid?.filters ?? {}).length === 0);
       if (existing) { if (view) patchTab(existing.id, { view }); return setActiveTab(existing.id); }
@@ -951,7 +949,10 @@ export default function App() {
   /** What works on a PostgreSQL table or view so far. */
   const pgObjectMenu = (e: React.MouseEvent, d: string, t: string) => {
     setTreeMenu({ x: e.clientX, y: e.clientY, items: [
-      { label: "View Data", icon: "grid", onClick: () => openTable(d, t) },
+      { label: "View Table", icon: "properties", shortcut: "F4", onClick: () => openTable(d, t, undefined, "properties") },
+      { label: "View Diagram", icon: "diagram", onClick: () => openTable(d, t, undefined, "diagram") },
+      { label: "View Data", icon: "grid", onClick: () => openTable(d, t, undefined, "data") },
+      { separator: true },
       { label: "Design table…", icon: "edit", onClick: () => openDesigner(d, t) },
       { label: "Compare data with another table…", icon: "transfer", onClick: () => openDataCompare({ db: d, table: t }) },
       { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: t }) },
@@ -1039,7 +1040,8 @@ export default function App() {
     e.preventDefault();
     if (isPg) {
       if (kind === "view") return setTreeMenu({ x: e.clientX, y: e.clientY, items: [
-        { label: "View Data", icon: "grid", onClick: () => openTable(d, name) },
+        { label: "View Data", icon: "grid", onClick: () => openTable(d, name, undefined, "data") },
+        { label: "View Properties", icon: "properties", onClick: () => openTable(d, name, undefined, "properties") },
         { label: "Show / edit definition", icon: "sql", onClick: () => showDefinition(d, kind, name) },
         { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: name }) },
         { separator: true },
@@ -1192,7 +1194,7 @@ export default function App() {
       if (e.key === "F5" && activeId !== null) { e.preventDefault(); reloadIndex(); return; }
       const el = document.activeElement as HTMLElement | null;
       const typing = !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable || !!el.closest?.(".editor"));
-      if (!typing && !isPg && activeId !== null && selectedDb && selectedTable && (e.key === "F2" || e.key === "F4")) {
+      if (!typing && activeId !== null && selectedDb && selectedTable && (e.key === "F4" || (e.key === "F2" && !isPg))) {
         e.preventDefault();
         if (e.key === "F4") openTable(selectedDb, selectedTable, undefined, "properties"); else renameTable(selectedDb, selectedTable);
         return;
@@ -1347,7 +1349,7 @@ export default function App() {
             </div>
             {isTable(tab) && tab.table?.name && (
               <div className="subtabs" role="tablist" aria-label="Table views">
-                {([["properties", "Properties", "info"], ["data", "Data", "table"], ["diagram", "Diagram", "link"]] as const).filter(([v]) => !isPg || v === "data").map(([v, label, icon]) => (
+                {([["properties", "Properties", "info"], ["data", "Data", "table"], ["diagram", "Diagram", "link"]] as const).map(([v, label, icon]) => (
                   <button key={v} role="tab" aria-selected={(tab.view ?? "data") === v} className={(tab.view ?? "data") === v ? "active" : ""} onClick={() => patchTab(tab.id, { view: v })}>
                     <Icon name={icon} size={13} /> {label}
                   </button>

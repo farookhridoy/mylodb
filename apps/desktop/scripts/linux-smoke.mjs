@@ -40,6 +40,11 @@ const until = async (what, script, ...args) => {
 };
 const find = async (css) => { await until(css, "return !!document.querySelector(arguments[0])", css); return Object.values(await wd("POST", `${s}/element`, { using: "css selector", value: css }))[0]; };
 const click = async (css) => wd("POST", `${s}/element/${await find(css)}/click`, {});
+// WebKitWebDriver cannot click the entries of a drop-down list: set the value and tell the page, as a choice by hand does
+const choose = async (css, value) => {
+  await until(`${css} = ${value}`, "return [...(document.querySelector(arguments[0])?.options ?? [])].some((o) => o.value === arguments[1])", css, String(value));
+  await run("const e = document.querySelector(arguments[0]); e.value = arguments[1]; e.dispatchEvent(new Event('change', { bubbles: true }));", css, String(value));
+};
 const type = async (css, text) => wd("POST", `${s}/element/${await find(css)}/value`, { text });
 const shot = async (name) => fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(await wd("GET", `${s}/screenshot`), "base64"));
 const start = async () => {
@@ -60,7 +65,7 @@ try {
   const id = await invoke("save_connection", { connection: conn });
   await run("localStorage.setItem('mylodb.tourDone', '1')"); // no Quick Tour over the page
   await wd("POST", `${s}/refresh`, {});
-  await click(`.conn-bar select option[value='${id}']`);
+  await choose(".conn-bar select", id);
   await click(".tree .db");
   await until("the table in the tree", "return document.querySelector('.tree')?.innerText.includes('fruit')");
   ok("a SQLite file opens and lists its table");
@@ -73,9 +78,8 @@ try {
   await shot("2-result");
   ok("Ctrl+Enter runs SQL and the grid shows the rows");
 
-  // the copy menu writes to the real clipboard; pasting it back shows what arrived
-  await click("select[title='Copy the result as…'] option[value='csv']");
-  await until("the note that rows were copied", "return document.querySelector('.grid-tools')?.innerText.includes('Copied')");
+  await choose("select[title='Copy the result as…']", "csv");
+  await until("the note that rows were copied", "return document.querySelector('.grid-tools')?.innerText.includes('Copied 3 row')");
   ok("Copy as CSV works in WebKitGTK");
 
   const secret = { ...conn, name: "Server", engine: "mysql", file: null, host: "127.0.0.1", port: 1, user: "u", new_password: "s3cret ü" };

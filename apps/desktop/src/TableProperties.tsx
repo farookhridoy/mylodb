@@ -37,14 +37,19 @@ export default function TableProperties(props: {
     <div className="props">
       <div className="props-head">
         <label>Table name<input readOnly value={props.table} /></label>
-        <label>Engine<input readOnly value={o.info.engine ?? (o.info.is_view ? "(view)" : "")} /></label>
-        <label>Collation<input readOnly value={o.info.collation ?? ""} /></label>
-        <label>Charset<input readOnly value={o.info.charset ?? ""} /></label>
-        <label>Auto increment<input readOnly value={o.info.auto_increment ?? ""} /></label>
+        {o.info.kind ? <>
+          <label>Type<input readOnly value={o.info.kind} /></label>
+          <label>Owner<input readOnly value={o.info.owner ?? ""} /></label>
+        </> : <>
+          <label>Engine<input readOnly value={o.info.engine ?? (o.info.is_view ? "(view)" : "")} /></label>
+          <label>Collation<input readOnly value={o.info.collation ?? ""} /></label>
+          <label>Charset<input readOnly value={o.info.charset ?? ""} /></label>
+          <label>Auto increment<input readOnly value={o.info.auto_increment ?? ""} /></label>
+        </>}
         <label className="check"><input type="checkbox" disabled checked={o.info.partitioned} /> Partitioned</label>
         <label className="wide">Description<input readOnly value={o.info.comment} placeholder="(none)" /></label>
         <div className="props-actions">
-          {!o.info.is_view && <button onClick={props.onDesign} title="Edit columns, indexes and keys with a preview of the SQL"><Icon name="edit" /> Design table…</button>}
+          {!o.info.is_view && o.info.kind !== "foreign table" && <button onClick={props.onDesign} title="Edit columns, indexes and keys with a preview of the SQL"><Icon name="edit" /> Design table…</button>}
           <button onClick={refresh} disabled={loading} title="Read the table again"><Icon name="refresh" /> Refresh</button>
         </div>
       </div>
@@ -67,7 +72,7 @@ export default function TableProperties(props: {
                     <td className="num dim">{c.ordinal}</td>
                     <td className="mono">{c.column_type}</td>
                     <td>{c.nullable ? "" : <Icon name="check" size={12} />}</td>
-                    <td>{/auto_increment/i.test(c.extra) ? <Icon name="check" size={12} /> : ""}</td>
+                    <td>{/auto_increment|identity/i.test(c.extra) ? <Icon name="check" size={12} /> : ""}</td>
                     <td>{c.key}</td>
                     <td className="mono">{c.default ?? (c.nullable ? <span className="dim">NULL</span> : "")}</td>
                     <td>{c.extra}</td>
@@ -80,8 +85,8 @@ export default function TableProperties(props: {
           {section === "constraints" && (
             o.constraints.length === 0 ? <div className="empty small">No constraints</div> : (
               <table className="info">
-                <thead><tr><th>Name</th><th>Type</th><th>Columns</th></tr></thead>
-                <tbody>{o.constraints.map((c) => <tr key={c.name + c.kind}><td>{c.name}</td><td>{c.kind}</td><td className="mono">{c.columns.join(", ")}</td></tr>)}</tbody>
+                <thead><tr><th>Name</th><th>Type</th><th>Columns</th>{o.constraints.some((c) => c.definition) && <th>Definition</th>}</tr></thead>
+                <tbody>{o.constraints.map((c) => <tr key={c.name + c.kind}><td>{c.name}</td><td>{c.kind}</td><td className="mono">{c.columns.join(", ")}</td>{c.definition && <td className="mono">{c.definition}</td>}</tr>)}</tbody>
               </table>
             )
           )}
@@ -154,7 +159,10 @@ function Statistics({ o }: { o: TableOverview }) {
   const i = o.info;
   const n = (v: number | null) => (v === null ? "—" : v.toLocaleString());
   const b = (v: number | null) => (v === null ? "—" : `${formatBytes(v)} (${v.toLocaleString()} bytes)`);
-  const rows: [string, string][] = [
+  const rows: [string, string][] = i.kind ? [
+    ["Rows (estimate)", n(i.rows)], ["Average row length", i.avg_row_length === null ? "—" : `${n(i.avg_row_length)} bytes`],
+    ["Data size", b(i.data_length)], ["Index size", b(i.index_length)], ...(i.facts ?? []).map(([k, v]): [string, string] => [k, /^\d+$/.test(v) ? Number(v).toLocaleString() : v]),
+  ] : [
     ["Rows (estimate)", n(i.rows)], ["Average row length", i.avg_row_length === null ? "—" : `${n(i.avg_row_length)} bytes`],
     ["Data size", b(i.data_length)], ["Index size", b(i.index_length)], ["Free space", b(i.data_free)],
     ["Row format", i.row_format ?? "—"], ["Auto increment", n(i.auto_increment)], ["Created", i.created ?? "—"], ["Last updated", i.updated ?? "—"],
@@ -162,7 +170,7 @@ function Statistics({ o }: { o: TableOverview }) {
   return (
     <>
       <table className="info kv"><tbody>{rows.map(([k, v]) => <tr key={k}><th>{k}</th><td>{v}</td></tr>)}</tbody></table>
-      <p className="dim small note">Sizes and row counts come from the server's statistics, which MySQL 8 caches (up to a day). <code>ANALYZE TABLE</code> refreshes them.</p>
+      {i.kind ? <p className="dim small note">The row count is the server's estimate from its last <code>ANALYZE</code> or vacuum. Scans and changes are counted since the statistics were last reset.</p> : <p className="dim small note">Sizes and row counts come from the server's statistics, which MySQL 8 caches (up to a day). <code>ANALYZE TABLE</code> refreshes them.</p>}
     </>
   );
 }

@@ -8,6 +8,13 @@
 * SSL mode *Verify CA* (MySQL and MariaDB) now ignores the host name as it says, so it connects to a server whose certificate was signed by your authority but does not name the host, such as the certificate MySQL generates for itself. The authority is still checked. This closes the known issue of 0.12.0.
 * Data compare took two very large whole numbers (over 15 digits) for equal when only their last digits differed, and did not sync them. All engines.
 * Schema compare drops a table that references another one before that other table.
+* **Double-clicking a table of another database did not open it.** The first click hid the other databases, so the rows moved and the second click landed elsewhere. All engines.
+* After a refresh of the object browser, an open table stayed on "loading columns…" and the sizes were gone until it was closed and opened. All engines.
+* macOS no longer "corrects" what is typed in single-line boxes ("tea" became "Tea" in a data search).
+* PostgreSQL: the preview of a change no longer offers the foreign key switch, whose statement only MySQL knows, and a run that fails says that nothing was changed.
+* PostgreSQL: the process list tells the server's own background processes apart: they are hidden with the idle sessions, never marked slow, and cannot be stopped.
+* PostgreSQL: the server address was shown with a network suffix (`127.0.0.1/32`), several texts said *database* for a schema, and Maintenance and Import CSV now start on the selected schema or database.
+* The boxes of Data search, Compare schemas and the query builder have room between them again, and the charts no longer say "does not report" before the first sample.
 
 PostgreSQL, parts two, three and four.
 
@@ -22,6 +29,8 @@ PostgreSQL, parts two, three and four.
 * **Schemas and Structure pages**: create, rename and drop schemas, and copy, empty, drop, rename, prefix, vacuum and analyze tables, each previewed first. The Home page works too.
 * **Faster paging**: a table with a primary key of integers, text, dates or UUIDs is paged by key position, so a page far into a very large table is as fast as the first.
 * **SQL editor**: PostgreSQL colouring and keywords, and **Format** works.
+* **Properties** and **Diagram** views of a table: columns, constraints with their rules, indexes, keys in both directions, triggers, partitions, sizes and scan counts, and a script that makes the table again. Also for views and materialized views.
+* The **Data dictionary**, the **Info** tab and the sizes in the tree work on PostgreSQL.
 * **Profile**: the time of each step of a SELECT on its own, with the blocks and rows it went through.
 * **Mistakes are underlined** as you type. The server parses each statement without running it, so syntax and names are checked by PostgreSQL itself.
 * **Data search**, the **ER diagram** and the **query builder** work on a schema.

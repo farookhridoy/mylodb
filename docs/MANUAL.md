@@ -68,6 +68,7 @@ Choose **Database type → PostgreSQL**, or paste a `postgresql://` URL. A conne
 * **Roles** (Users): attributes, membership and the privileges a role holds on the database, schemas and tables, with the SQL shown before it runs, all in one transaction. A new password is not shown in the preview.
 * **Schemas** and **Structure** pages: create, rename and drop schemas (dropping uses `CASCADE`, as the preview shows), and per table: copy, empty (`TRUNCATE … RESTART IDENTITY`), drop, rename, prefix, vacuum and analyze.
 * The grid pages by **key position** when the table has a primary key of integers, text, dates or UUIDs and no sort is chosen, so a page far into a very large table is as fast as the first. The editor colours and formats SQL the PostgreSQL way.
+* **Properties** and **Diagram** show a table's columns, constraints, indexes, keys, triggers, partitions and statistics, and the foreign keys around it. The **DDL** page is a script that makes the table again; row security policies, privileges and sequence options are not in it.
 * **Profile** runs a SELECT and lists the time of each step on its own, with the blocks and rows it went through. The numbers come from `EXPLAIN ANALYZE`, so the time to send the rows to MyLoDB is not in them.
 * **Mistakes are underlined** as you type: the server parses each statement and nothing runs. Names a script makes itself (after `CREATE`, `SET` and the like) are not checked.
 * **Search data**, **ER diagram** and **Query builder** are in the schema's right-click menu. *Contains* ignores case.

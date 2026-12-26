@@ -17,7 +17,7 @@ fn s(r: &tokio_postgres::Row, i: usize) -> String {
 pub async fn server_info(b: &PgBackend) -> BackendResult<ServerInfo> {
     let r = b
         .query(
-            "SELECT version(), COALESCE(inet_server_addr()::text, ''), current_setting('port'), \
+            "SELECT version(), COALESCE(host(inet_server_addr()), ''), current_setting('port'), \
                     COALESCE((SELECT setting FROM pg_settings WHERE name = 'data_directory'), ''), \
                     current_setting('server_encoding'), \
                     COALESCE((SELECT datcollate FROM pg_database WHERE datname = current_database()), ''), \
@@ -75,7 +75,7 @@ pub async fn process_list(b: &PgBackend) -> BackendResult<ProcessList> {
     let own: i32 = c.query_one("SELECT pg_backend_pid()", &[]).await.map_err(explain)?.get(0);
     let rows = c
         .query(
-            "SELECT pid::text, COALESCE(usename, ''), COALESCE(client_addr::text, 'local'), datname, COALESCE(state, backend_type), \
+            "SELECT pid::text, COALESCE(usename, ''), COALESCE(host(client_addr), 'local'), datname, COALESCE(state, backend_type), \
                     COALESCE(EXTRACT(EPOCH FROM now() - COALESCE(query_start, backend_start))::bigint, 0)::text, \
                     NULLIF(concat_ws(': ', wait_event_type, wait_event), ''), NULLIF(query, '') \
              FROM pg_stat_activity WHERE datname = current_database() OR datname IS NULL ORDER BY pid",

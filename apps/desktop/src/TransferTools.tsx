@@ -17,7 +17,7 @@ export interface TransferPreset { tab?: TransferTab; db?: string; table?: string
 const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
 const fmtMs = (ms: number) => (ms >= 60000 ? `${(ms / 60000).toFixed(1)} min` : ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
 
-export default function TransferTools(props: { connectionId: number; nodes: Node[]; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown>; /** A SQLite file: only exporting is available. */ exportOnly?: boolean; /** PostgreSQL: its own backup and restore, and no CSV import yet. */ postgres?: boolean; production?: boolean }) {
+export default function TransferTools(props: { connectionId: number; nodes: Node[]; /** The database or schema selected in the browser: where an import starts. */ database?: string | null; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown>; /** A SQLite file: only exporting is available. */ exportOnly?: boolean; /** PostgreSQL: its own backup and restore, and no CSV import yet. */ postgres?: boolean; production?: boolean }) {
   const [tab, setTab] = useState<TransferTab>(props.exportOnly ? "export" : props.preset.tab ?? "backup");
   useEffect(() => { if (props.preset.tab && !props.exportOnly) setTab(props.preset.tab); }, [props.preset]); // eslint-disable-line react-hooks/exhaustive-deps
   const all: [TransferTab, string][] = [["backup", "Backup"], ["restore", "Restore / run script"], ["import", "Import CSV"], ["export", "Export query"]];
@@ -208,14 +208,14 @@ function Restore({ connectionId, nodes, onSchemaChanged }: { connectionId: numbe
 const ENCODINGS = ["utf-8", "windows-1252", "iso-8859-1", "iso-8859-15", "utf-16le", "utf-16be", "shift_jis", "gbk", "big5", "euc-kr", "windows-1251", "koi8-r"];
 const DELIMS: [string, string][] = [[",", "Comma ,"], [";", "Semicolon ;"], ["\t", "Tab"], ["|", "Pipe |"]];
 
-function ImportCsv({ connectionId, nodes, preset, onSchemaChanged, ensureColumns, postgres }: { postgres?: boolean; connectionId: number; nodes: Node[]; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown> }) {
+function ImportCsv({ connectionId, nodes, database, preset, onSchemaChanged, ensureColumns, postgres }: { database?: string | null; postgres?: boolean; connectionId: number; nodes: Node[]; preset: TransferPreset; onSchemaChanged(): void; ensureColumns(db: string): Promise<unknown> }) {
   const dbs = useMemo(() => nodes.filter((n) => n.kind === "database").map((n) => n.name), [nodes]);
   const [path, setPath] = useState("");
   const [source, setSource] = useState<{ name: string; rows: number } | null>(null); // set when a JSON file was turned into the CSV at `path`
   const [fmt, setFmt] = useState<CsvFormat>({ delimiter: ",", quote: '"', has_header: true, encoding: "utf-8", null_text: null, trim: false });
   const [preview, setPreview] = useState<CsvPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [db, setDb] = useState(preset.db ?? dbs[0] ?? "");
+  const [db, setDb] = useState(preset.db ?? (database && dbs.includes(database) ? database : dbs[0]) ?? "");
   const [table, setTable] = useState(preset.table ?? "");
   const [newTable, setNewTable] = useState(false);
   const [newName, setNewName] = useState("");

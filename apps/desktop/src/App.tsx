@@ -293,7 +293,7 @@ export default function App() {
       setTabs(restoredTabs);
       setActiveTab(restoredTabs.some((t) => t.id === restoredActive) ? restoredActive : restoredTabs[0].id);
       setRestored(true);
-      setStatus(`Connected · ${idx.filter((n) => n.kind === "database").length} databases`);
+      setStatus(`Connected · ${idx.filter((n) => n.kind === "database").length} ${cp?.flavor === "postgres" ? "schemas" : "databases"}`);
     } catch (e) {
       setActiveId(null); setIndex([]); setTabs([]); setRestored(false);
       const err = e as ConnectError;
@@ -675,8 +675,6 @@ export default function App() {
   /** Open a table's data in a grid tab; an existing unfiltered tab for the same table is reused. */
   /// Open (or reuse) a table's tab, optionally on a given view (Properties / Data / Diagram).
   const openTable = (database: string, table: string, filters?: GridView["filters"], view?: QueryTab["view"]) => {
-    // only the data view exists for PostgreSQL so far
-    if (isPg) view = "data";
     if (!filters) {
       const existing = tabs.find((t) => isTable(t) && t.table?.db === database && t.table.name === table && Object.keys(t.grid?.filters ?? {}).length === 0);
       if (existing) { if (view) patchTab(existing.id, { view }); return setActiveTab(existing.id); }
@@ -951,7 +949,10 @@ export default function App() {
   /** What works on a PostgreSQL table or view so far. */
   const pgObjectMenu = (e: React.MouseEvent, d: string, t: string) => {
     setTreeMenu({ x: e.clientX, y: e.clientY, items: [
-      { label: "View Data", icon: "grid", onClick: () => openTable(d, t) },
+      { label: "View Table", icon: "properties", shortcut: "F4", onClick: () => openTable(d, t, undefined, "properties") },
+      { label: "View Diagram", icon: "diagram", onClick: () => openTable(d, t, undefined, "diagram") },
+      { label: "View Data", icon: "grid", onClick: () => openTable(d, t, undefined, "data") },
+      { separator: true },
       { label: "Design table…", icon: "edit", onClick: () => openDesigner(d, t) },
       { label: "Compare data with another table…", icon: "transfer", onClick: () => openDataCompare({ db: d, table: t }) },
       { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: t }) },
@@ -1039,7 +1040,8 @@ export default function App() {
     e.preventDefault();
     if (isPg) {
       if (kind === "view") return setTreeMenu({ x: e.clientX, y: e.clientY, items: [
-        { label: "View Data", icon: "grid", onClick: () => openTable(d, name) },
+        { label: "View Data", icon: "grid", onClick: () => openTable(d, name, undefined, "data") },
+        { label: "View Properties", icon: "properties", onClick: () => openTable(d, name, undefined, "properties") },
         { label: "Show / edit definition", icon: "sql", onClick: () => showDefinition(d, kind, name) },
         { label: "Export Data…", icon: "export", onClick: () => openTransfer({ tab: "export", db: d, table: name }) },
         { separator: true },
@@ -1192,7 +1194,7 @@ export default function App() {
       if (e.key === "F5" && activeId !== null) { e.preventDefault(); reloadIndex(); return; }
       const el = document.activeElement as HTMLElement | null;
       const typing = !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable || !!el.closest?.(".editor"));
-      if (!typing && !isPg && activeId !== null && selectedDb && selectedTable && (e.key === "F2" || e.key === "F4")) {
+      if (!typing && activeId !== null && selectedDb && selectedTable && (e.key === "F4" || (e.key === "F2" && !isPg))) {
         e.preventDefault();
         if (e.key === "F4") openTable(selectedDb, selectedTable, undefined, "properties"); else renameTable(selectedDb, selectedTable);
         return;
@@ -1219,7 +1221,7 @@ export default function App() {
         <span className="sep" />
         <button title={capTitle("server_tools", "Server home")} disabled={activeId === null || capOff("server_tools")} onClick={openHome}><Icon name="home" /> Home</button>
         <button title="New query tab (⌘T)" disabled={activeId === null} onClick={() => addTab("", selectedDb)}><Icon name="terminal" /> New query</button>
-        <button title="List, create and drop databases" disabled={activeId === null} onClick={openDatabases}><Icon name="database" /> Databases</button>
+        <button title={isPg ? "List, create and drop schemas" : "List, create and drop databases"} disabled={activeId === null} onClick={openDatabases}><Icon name="database" /> {isPg ? "Schemas" : "Databases"}</button>
         <span className="sep" />
         <button title={exportOnly ? "Export a table or a query to a file. Backup, restore and CSV import are for MySQL and MariaDB." : capTitle("dump_restore", "Backup, restore, import and export")} disabled={activeId === null || (capOff("dump_restore") && !exportOnly)} onClick={() => openTransfer()}><Icon name="transfer" /> Transfer</button>
         <button title={capTitle("users", "Users and privileges")} disabled={activeId === null || capOff("users")} onClick={openUsers}><Icon name="user" /> Users</button>
@@ -1347,7 +1349,7 @@ export default function App() {
             </div>
             {isTable(tab) && tab.table?.name && (
               <div className="subtabs" role="tablist" aria-label="Table views">
-                {([["properties", "Properties", "info"], ["data", "Data", "table"], ["diagram", "Diagram", "link"]] as const).filter(([v]) => !isPg || v === "data").map(([v, label, icon]) => (
+                {([["properties", "Properties", "info"], ["data", "Data", "table"], ["diagram", "Diagram", "link"]] as const).map(([v, label, icon]) => (
                   <button key={v} role="tab" aria-selected={(tab.view ?? "data") === v} className={(tab.view ?? "data") === v ? "active" : ""} onClick={() => patchTab(tab.id, { view: v })}>
                     <Icon name={icon} size={13} /> {label}
                   </button>
@@ -1439,7 +1441,7 @@ export default function App() {
                 onOpenData={(d, t) => openTable(d, t)}
                 readOnly={readOnly} onApplied={async (name) => { await reloadIndex(); patchTab(tab.id, { title: name, table: { db: tab.table!.db, name } }); }} />
             )}
-            {tab.kind === "transfer" && <TransferTools key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} ensureColumns={ensureColumns} exportOnly={exportOnly} postgres={isPg} production={env === "production"} preset={tab.transfer ?? {}} onSchemaChanged={() => reloadIndex()} />}
+            {tab.kind === "transfer" && <TransferTools key={`${activeId}:${tab.id}`} connectionId={activeId} database={selectedDb} nodes={index} ensureColumns={ensureColumns} exportOnly={exportOnly} postgres={isPg} production={env === "production"} preset={tab.transfer ?? {}} onSchemaChanged={() => reloadIndex()} />}
             {tab.kind === "home" && (
               <HomePage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} name={connections.find((c) => c.id === activeId)?.name ?? "Server"} readOnly={readOnly} environment={env}
                 actions={[
@@ -1455,8 +1457,8 @@ export default function App() {
             {tab.kind === "databases" && (
               <DatabasesPage key={`${activeId}:${tab.id}`} postgres={isPg} connectionId={activeId} readOnly={readOnly} refreshKey={dbRefresh}
                 onOpenDatabase={(d) => { setSelectedDb(d); openStructure(d); }}
-                onCreate={(name, collation) => openPlan({ op: "create_database", name, collation }, { title: `Create database ${name}`, confirmLabel: "Create", after: () => setDbRefresh((n) => n + 1) })}
-                onDrop={(names, summary) => openPlan({ op: "drop_databases", names }, { title: `Drop ${names.length} database${names.length === 1 ? "" : "s"}`, confirmLabel: "Drop", summary,
+                onCreate={(name, collation) => openPlan({ op: "create_database", name, collation }, { title: `Create ${isPg ? "schema" : "database"} ${name}`, confirmLabel: "Create", after: () => setDbRefresh((n) => n + 1) })}
+                onDrop={(names, summary) => openPlan({ op: "drop_databases", names }, { title: `Drop ${names.length} ${isPg ? "schema" : "database"}${names.length === 1 ? "" : "s"}`, confirmLabel: "Drop", summary,
                   after: () => { setDbRefresh((n) => n + 1); setTabs((prev) => { const rest = prev.filter((t) => !(t.table && names.includes(t.table.db))); return rest.length ? rest : [newTab(1)]; }); } })} />
             )}
             {tab.kind === "search" && tab.table && (
@@ -1493,7 +1495,7 @@ export default function App() {
                 onDatabaseGone={(d) => setTabs((prev) => { const rest = prev.filter((t) => t.table?.db !== d || t.kind === "sql"); return rest.length ? rest : [newTab(1)]; })}
                 onPlan={(op, o) => openPlan(op, o)} />
             )}
-            {tab.kind === "server" && <ServerTools key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} postgres={isPg} />}
+            {tab.kind === "server" && <ServerTools key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} database={selectedDb} postgres={isPg} />}
             {tab.kind === "users" && (isPg
               ? <PgRoles key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} readOnly={readOnly} databaseName={connections.find((c) => c.id === activeId)?.database ?? ""} />
               : <UsersManager key={`${activeId}:${tab.id}`} connectionId={activeId} nodes={index} ensureColumns={ensureColumns} />)}
@@ -1626,12 +1628,12 @@ export default function App() {
       )}
       {typeConfirm && <TypeConfirmDialog {...typeConfirm} />}
       {scriptPreview && activeId !== null && (
-        <PreviewDialog title="Preview SQL" summary={scriptPreview.database ? `Runs in database ${scriptPreview.database}.` : undefined} statements={[scriptPreview.sql]} environment={env} confirmLabel="Run"
+        <PreviewDialog title="Preview SQL" summary={scriptPreview.database ? `Runs in database ${scriptPreview.database}.` : undefined} statements={[scriptPreview.sql]} environment={env} confirmLabel="Run" foreignKeySwitch={!isPg}
           onCancel={() => setScriptPreview(null)} onRun={(st) => queryApi.run(activeId, uid(), scriptPreview.database, st.join("\n"), null)}
           onDone={() => { reloadIndex(); setStatus("Preview run: done"); }} />
       )}
       {planDlg && activeId !== null && (
-        <PreviewDialog title={planDlg.title} summary={planDlg.summary} statements={planDlg.statements} environment={env} confirmLabel={planDlg.confirmLabel}
+        <PreviewDialog title={planDlg.title} summary={planDlg.summary} statements={planDlg.statements} environment={env} confirmLabel={planDlg.confirmLabel} foreignKeySwitch={!isPg} atomic={isPg}
           onCancel={() => setPlanDlg(null)} onRun={(st) => planApi.run(activeId, st)}
           onDone={() => { reloadIndex(); setDbRefresh((n) => n + 1); planDlg.after?.(); setStatus(`${planDlg.title}: done`); }}
           onOpenConsole={(sql) => addTab(sql, selectedDb)} />

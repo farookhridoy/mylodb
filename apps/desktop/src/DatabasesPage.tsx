@@ -104,9 +104,9 @@ export default function DatabasesPage(props: {
                 <td className="num">{sizes ? formatBytes(sizes[r.name]?.bytes ?? 0) : <span className="dim">…</span>}</td>
               </tr>
             ))}
-            {shown.length === 0 && <tr><td colSpan={5} className="empty small">No databases match</td></tr>}
+            {shown.length === 0 && <tr><td colSpan={5} className="empty small">No {props.postgres ? "schemas" : "databases"} match</td></tr>}
           </tbody>
-          <tfoot><tr><td /><td><b>{shown.filter((r) => !r.system).length} databases</b></td><td />
+          <tfoot><tr><td /><td><b>{shown.filter((r) => !r.system).length} {props.postgres ? "schemas" : "databases"}</b></td><td />
             <td className="num"><b>{sizes ? shown.reduce((a, r) => a + (sizes[r.name]?.tables ?? 0), 0).toLocaleString() : ""}</b></td>
             <td className="num"><b>{sizes ? formatBytes(shown.reduce((a, r) => a + (sizes[r.name]?.bytes ?? 0), 0)) : ""}</b></td></tr></tfoot>
         </table>

@@ -129,8 +129,18 @@ export default function ObjectTree(props: TreeProps) {
 
   // With no scope the filter is on database names: hide the databases that do not match.
   // Selecting a database locks the browser to it (like SQLyog): only that database is listed until the lock is released.
-  const locked = selectedDb !== null && dbs.some((d) => d.node.name === selectedDb);
-  const visibleDbs = locked ? dbs.filter((d) => d.node.name === selectedDb) : matches && scope === null ? dbs.filter((d) => matches.has(d.pos)) : dbs;
+  // When the lock comes from clicking a table, the other databases stay for the length of a double-click: hiding them moves the rows, and
+  // the second click would land on another table.
+  const [lockedDb, setLockedDb] = useState(selectedDb);
+  const { selectedTable } = props;
+  useEffect(() => {
+    if (selectedDb === lockedDb) return;
+    if (lockedDb !== null || selectedDb === null || selectedTable === null) { setLockedDb(selectedDb); return; }
+    const t = setTimeout(() => setLockedDb(selectedDb), 500);
+    return () => clearTimeout(t);
+  }, [selectedDb, selectedTable, lockedDb]);
+  const locked = lockedDb !== null && dbs.some((d) => d.node.name === lockedDb);
+  const visibleDbs = locked ? dbs.filter((d) => d.node.name === lockedDb) : matches && scope === null ? dbs.filter((d) => matches.has(d.pos)) : dbs;
   const dbLimit = shown["*dbs"] ?? PAGE * 2;
 
   if (!locked && matches && scope === null && visibleDbs.length === 0) return <div className="empty">No matching databases</div>;
@@ -180,7 +190,7 @@ const DbBranch = memo(function DbBranch(props: TreeProps & {
 }) {
   const { db, entries, scopedMatches, open, shown, lockedTable } = props;
   const dbStats = props.stats[db];
-  useEffect(() => { props.ensureStats(db); }, [db]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { props.ensureStats(db); }, [db, props.ensureStats]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { groups, columnsOf, tablesWithMatchingColumns } = useMemo(() => {
     const keep = (e: Entry) => (scopedMatches === null || scopedMatches.has(e.pos)) && (lockedTable === null || ((e.node.kind === "table" || e.node.kind === "view") && e.node.name === lockedTable));
@@ -268,7 +278,7 @@ const DbBranch = memo(function DbBranch(props: TreeProps & {
                       </div>
                       {isTable && expanded && (
                         <ColumnList
-                          ensure={() => { if (open.has(nk)) props.ensureDetails(db, n.name); /* never for tables a filter expanded: that could be thousands of queries */ }}
+                          version={props.ensureDetails} ensure={() => { if (open.has(nk)) props.ensureDetails(db, n.name); /* never for tables a filter expanded: that could be thousands of queries */ }}
                           detail={props.details[`${db}\0${n.name}`]}
                           indexes={props.indexes[`${db}\0${n.name}`]}
                           fallback={cols}
@@ -301,11 +311,11 @@ function TableSize({ stat }: { stat: TableStat | undefined }) {
 }
 
 /** The columns of a table with their types (`bigint unsigned`, `char(255)`), key and nullability. */
-function ColumnList({ onPick, ensure, detail, indexes, fallback, query, filtering, matched, tableHasMatch, terms }: {
-  onPick(column: string): void; ensure(): void; detail: ColumnsOf | undefined; indexes: IndexDetail[] | undefined; fallback: Entry[] | undefined; query: string; filtering: boolean;
+function ColumnList({ onPick, version, ensure, detail, indexes, fallback, query, filtering, matched, tableHasMatch, terms }: {
+  onPick(column: string): void; /** Changes after a refresh, when the columns have to be asked for again. */ version: unknown; ensure(): void; detail: ColumnsOf | undefined; indexes: IndexDetail[] | undefined; fallback: Entry[] | undefined; query: string; filtering: boolean;
   matched: Set<number> | null; tableHasMatch: boolean; terms: string[];
 }) {
-  useEffect(() => { ensure(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { ensure(); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
   // the indexes sit in a group that starts closed: a table can have dozens, and the columns are what people look for
   const [indexesOpen, setIndexesOpen] = useState(false);
   if (Array.isArray(detail)) {

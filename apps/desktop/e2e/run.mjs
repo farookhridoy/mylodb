@@ -190,6 +190,7 @@ await page.click("button:text-is('Value')");
 await cell(1, 3).click();
 assert.equal(await page.locator(".value-panel").count(), 1);
 await page.click("button:text-is('Form')");
+await page.waitForSelector(".record-fields label");
 assert.equal(await page.locator(".record-fields label").count(), 4);
 ok("value viewer and form view render");
 

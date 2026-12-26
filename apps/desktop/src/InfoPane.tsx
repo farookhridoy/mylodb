@@ -79,7 +79,7 @@ function TableSummary({ connectionId, db, table, onOpenProperties }: { connectio
       <table className="info kv">
         <tbody>
           <tr><th>Name</th><td>{db}.{table}</td></tr>
-          <tr><th>Engine</th><td>{o.info.engine ?? (o.info.is_view ? "view" : "")}</td></tr>
+          <tr><th>{o.info.kind ? "Type" : "Engine"}</th><td>{o.info.kind ?? o.info.engine ?? (o.info.is_view ? "view" : "")}</td></tr>
           <tr><th>Rows (estimate)</th><td>{o.info.rows?.toLocaleString() ?? "—"}</td></tr>
           <tr><th>Size</th><td>{o.info.data_length === null ? "—" : formatBytes(size)}</td></tr>
           <tr><th>Columns</th><td>{o.columns.length} · {o.indexes.length} index{o.indexes.length === 1 ? "" : "es"} · {o.outgoing.length} foreign key{o.outgoing.length === 1 ? "" : "s"} · referenced by {o.incoming.length}</td></tr>

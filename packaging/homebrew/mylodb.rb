@@ -4,9 +4,9 @@
 cask "mylodb" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.12.0"
-  sha256 arm:   "cae8eddfc990b33ca7ab80bab1b6aa7876f2401159b3514e27a518d11560cc24",
-         intel: "5db72d733f9075f5027ce139869a06878bc13ae2a7da2ae5ac4b5d639d5a2079"
+  version "0.13.0"
+  sha256 arm:   "943751bd66327d9ab0789cf3f36f1d1a8a2de4da1d031ad95aa99c1f46584d3d",
+         intel: "dd6e94459bd5213243aba7fadfd7af982c35e1701fc466d88fa58f61841c96eb"
 
   url "https://github.com/farookhridoy/mylodb/releases/download/v#{version}/MyLoDB_#{version}_#{arch}.dmg"
   name "MyLoDB"

@@ -12,5 +12,5 @@ runs:
         sudo apt-get update -q
         sudo apt-get install -y -q --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev build-essential file patchelf rpm xdg-utils
         if [ "${{ inputs.test }}" = true ]; then
-          sudo apt-get install -y -q --no-install-recommends xvfb xauth webkit2gtk-driver gnome-keyring dbus-x11 sqlite3 fonts-dejavu-core
+          sudo apt-get install -y -q --no-install-recommends xvfb xauth webkit2gtk-driver gnome-keyring dbus-x11 sqlite3 xclip imagemagick fonts-dejavu-core
         fi

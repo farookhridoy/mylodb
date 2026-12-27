@@ -3091,6 +3091,12 @@ pub fn prepare_linux() {
 }
 
 pub fn run() {
+    #[allow(unused_mut)]
+    let mut context = context();
+    // WebKitGTK lets a page write to the clipboard only when that is switched on, which the configuration file cannot say: the
+    // window is made in `setup` instead
+    #[cfg(target_os = "linux")]
+    for w in &mut context.config_mut().app.windows { w.create = false; }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -3107,6 +3113,10 @@ pub fn run() {
         })
         .setup(|app| {
             app.manage(open_state(app.handle())?);
+            #[cfg(target_os = "linux")]
+            for w in app.config().app.windows.clone() {
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &w)?.enable_clipboard_access().build()?;
+            }
             std::thread::spawn(background::repair);
             start_scheduler(app.handle().clone());
             Ok(())
@@ -3241,7 +3251,7 @@ pub fn run() {
             pg_backup_job,
             pg_restore_job
         ])
-        .run(context())
+        .run(context)
         .expect("error while running MyLoDB");
 }
 

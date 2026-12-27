@@ -10,6 +10,7 @@ export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 for _ in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/systemd/private" ] && break; sleep 0.2; done
 echo "== with a password store"
 SMOKE_KEYRING=1 SMOKE_SYSTEMD=1 xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- bash -c \
-  'printf "\n" | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec node "$1" "$2" "$3"' _ "$smoke" "$program" "$shots/keyring"
+  'printf "\n" | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec node "$1" "$2" "$3"' _ "$smoke" "$program" "$shots/keyring" || failed=1
 echo "== without one"
-DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent" xvfb-run -a -s "-screen 0 1400x900x24" node "$smoke" "$program" "$shots/plain"
+DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent" xvfb-run -a -s "-screen 0 1400x900x24" node "$smoke" "$program" "$shots/plain" || failed=1
+exit "${failed:-0}"

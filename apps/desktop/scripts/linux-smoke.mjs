@@ -17,6 +17,12 @@ const file = path.join(dir, "shop.sqlite");
 execFileSync("sqlite3", [file, "CREATE TABLE fruit(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO fruit(name) VALUES ('apple'),('pear'),('plum');"]);
 const keyring = process.env.SMOKE_KEYRING === "1", systemd = process.env.SMOKE_SYSTEMD === "1";
 let step = 0;
+let failed = 0;
+/** One part of the check: a failure is reported and the next part still runs, so one run shows everything that is wrong. */
+const part = async (name, job) => {
+  try { await job(); ok(name); }
+  catch (e) { failed++; console.error(`NOT OK ${name}\n`, e); await shot(`failed-${failed}`).catch(() => {}); }
+};
 const ok = (m) => console.log(`ok ${++step} ${m}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,6 +66,7 @@ try {
   assert.equal(await wd("GET", `${s}/title`), "MyLoDB");
   console.log(await run("return navigator.platform + ' | ' + navigator.userAgent"));
   await shot("1-start");
+  execFileSync("import", ["-window", "root", path.join(shots, "1-screen.png")]); // the whole screen: the menu bar is not part of the page
   ok("the window opens and draws the app");
 
   const id = await invoke("save_connection", { connection: conn });
@@ -78,23 +85,23 @@ try {
   await shot("2-result");
   ok("Ctrl+Enter runs SQL and the grid shows the rows");
 
-  await choose("select[title='Copy the result as…']", "csv");
-  await until("the note that rows were copied", "return document.querySelector('.grid-tools')?.innerText.includes('Copied 3 row')");
-  ok("Copy as CSV works in WebKitGTK");
+  await part("Copy as CSV reaches the clipboard of the desktop", async () => {
+    await choose("select[title='Copy the result as…']", "csv");
+    assert.match(await until("a note about copying", "return document.querySelector('.grid-tools')?.innerText.match(/Cop(ied|y failed).*/)?.[0]"), /Copied 3 row/);
+    assert.match(execFileSync("xclip", ["-selection", "clipboard", "-o"], { encoding: "utf8", timeout: 5000 }), /loud\s+APPLE\s+PEAR\s+PLUM/);
+  });
 
   const secret = { ...conn, name: "Server", engine: "mysql", file: null, host: "127.0.0.1", port: 1, user: "u", new_password: "s3cret ü" };
-  if (keyring) {
+  await part(keyring ? "a password is kept in the system's password store, and moves to the encrypted file and back" : "without a password store the app says so, and the encrypted file works", async () => { if (keyring) {
     await invoke("save_connection", { connection: secret });
     assert.equal(await invoke("secrets_use_file", { password: "a good master" }), 1, "the password was read from the password store");
     assert.equal(await invoke("secrets_use_keychain"), 1);
-    ok("a password is kept in the system's password store, and moves to the encrypted file and back");
   } else {
     await assert.rejects(invoke("save_connection", { connection: secret }), /no password store/);
     assert.equal((await invoke("list_connections")).length, 1, "the refused connection was not added");
     await invoke("secrets_use_file", { password: "a good master" });
     await invoke("save_connection", { connection: secret });
-    ok("without a password store the app says so, and the encrypted file works");
-  }
+  } });
 
   const out = path.join(dir, "out");
   if (systemd) {
@@ -126,6 +133,7 @@ try {
     assert.ok(!fs.existsSync(path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"), "systemd/user/mylodb-jobs.timer")));
     ok("switching it off removes the timer");
   }
+  if (failed) throw new Error(`${failed} part(s) failed, see above`);
   console.log("ALL LINUX CHECKS PASSED");
 } catch (e) {
   console.error(e);

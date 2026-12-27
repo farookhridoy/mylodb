@@ -47,7 +47,7 @@ Download `MyLoDB_<version>_x64-setup.exe` from the [Releases page](https://githu
 
 ## Linux
 
-From the release after 0.13.0, for 64-bit Intel and AMD. The [Releases page](https://github.com/farookhridoy/mylodb/releases/latest) has three files; take one:
+From 0.14.0, for 64-bit Intel and AMD. The [Releases page](https://github.com/farookhridoy/mylodb/releases/latest) has three files; take one:
 
 * **Ubuntu 22.04, Debian 12 or later:** `sudo apt install ./MyLoDB_<version>_amd64.deb`
 * **Fedora:** `sudo dnf install ./MyLoDB-<version>-1.x86_64.rpm`

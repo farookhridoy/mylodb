@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-12-27)
+
+MyLoDB now runs on Linux.
 
 **Added**
 * **MyLoDB for Linux** (64-bit Intel and AMD): a `.deb` for Ubuntu 22.04, Debian 12 and later, an `.rpm` for Fedora, and an AppImage for the rest. Saved passwords go in GNOME Keyring or KWallet (or the encrypted password file), and scheduled jobs run while MyLoDB is closed through a systemd timer. Shortcuts shown with ⌘ use Ctrl.
+
+**Known limits**
+* The Linux build is new and has had less testing than the others: it was tested on Ubuntu with a virtual screen, not yet on many desktops. Report problems on GitHub.
 
 **Fixed**
 * Settings → Security names the password store of your system. Windows was told about the macOS Keychain.

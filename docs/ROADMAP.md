@@ -1,6 +1,6 @@
 # MyLoDB roadmap: what is done, what must be done, what would be nice
 
-Status of 2026-12-27 (version 0.13.0). This is the single page for "where are we": phases, what is done, what is left, and (sections 5 to 8) the
+Status of 2026-12-27 (version 0.14.0). This is the single page for "where are we": phases, what is done, what is left, and (sections 5 to 8) the
 coverage of the SQLyog reference and the product plan. It replaces the former `PLAN_VS_CURRENT.md`. Other docs: `ANALYSIS.md` (original
 scope, stack, architecture), `BENCHMARKS.md` (Phase 10 measurements), `PHPMYADMIN_AND_ENGINES.md` (analysis behind phases 11 to 15),
 `SERVER_COMPATIBILITY.md` (MySQL / MariaDB results).
@@ -135,7 +135,7 @@ Compared with DataGrip, DBeaver, Navicat, SQLyog and Workbench, these are the ga
 | 23 ✅ | **SQLite completed** | Table designer, export from a table, cancel a running query, `VACUUM` and integrity check | Done: a table designer (in-place changes, or a rebuild in one transaction; generated columns included), export of a table or query in every format, cancel for a running query, integrity and foreign key checks, `VACUUM`, `ANALYZE`, `REINDEX`, and scheduled backups of a file (`VACUUM INTO`) |
 | 24 ✅ | **PostgreSQL** | Connect, browse, run SQL, grid with edits, export. The `Backend` trait and `Capabilities` already exist, so this is the first engine that reuses them | Done: connections (SSH, SSL), SQL with cancel and timeout, data grid with edits, export, read-only connections. **Part two** (0.13.0): table designer, functions, procedures and triggers, Explain and Analyze, backup and restore through `pg_dump` / `pg_restore` / `psql`. **Part three** (0.13.0): CSV and JSON import, server tools, roles and privileges, Schemas and Structure pages, keyset paging, PostgreSQL editor colouring and formatting. **Part four** (0.13.0): Profile, error underlining, data search, ER diagram, query builder, schema and data compare, schema copy, scheduled imports. **Part five** (0.13.0): sequences, types and extensions, where used, row estimates, index advisor, logs, replication, schema compare beyond tables |
 | 25 ✅ | **Sync and teams** | Data compare and sync, copy a database between connections, export and import connections and snippets as a file (team sharing without a server), an audit log file | Done: **data compare and sync** (by key, one transaction, any two MySQL/MariaDB connections), **copy a database** between connections, **share file** of connections and snippets (no passwords), and an **audit log file** of changes (off until turned on) |
-| 26 🟡 | **Linux** | `.deb`, `.rpm` and AppImage for 64-bit Intel and AMD | Built, and the real app is driven on a virtual screen in CI. Open: trying it on a real desktop, the website, the first release with it. ARM is not planned yet |
+| 26 🟡 | **Linux** | `.deb`, `.rpm` and AppImage for 64-bit Intel and AMD | Built, and the real app is driven on a virtual screen in CI. First released in 0.14.0. Open: trying it on real desktops (GNOME, KDE, Wayland). ARM is not planned yet |
 
 Not planned for now: a stored-procedure debugger, an extension API, SSO and LDAP.
 
@@ -200,7 +200,7 @@ MySQL 8 caches table statistics (`information_schema_stats_expiry`, 24 h), so si
 | Long-running task model | ✅ | Backup, restore, import, exports: task ids, progress, cancel; Tasks panel in the footer |
 | Tests | ✅ | About 360 Rust tests on MySQL, MariaDB, PostgreSQL and SQLite, 60 UI suites, 10M-row benchmarks, connection-loss test |
 | CI | ✅ | `.github/workflows/ci.yml`: twelve checks, required for every merge |
-| Release | 🟡 | Apple Silicon, Intel and Windows, automatic updates, Homebrew cask, manual. ❌ signing and notarisation, Linux |
+| Release | 🟡 | Apple Silicon, Intel and Windows, automatic updates, Homebrew cask, manual. Linux from 0.14.0. ❌ signing and notarisation |
 
 ## 8. Production Safety (Phase 9), what it does and does not do
 

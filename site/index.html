@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MyLoDB: a MySQL, MariaDB, PostgreSQL and SQLite manager for Mac and Windows</title>
+<title>MyLoDB: a MySQL, MariaDB, PostgreSQL and SQLite manager for Mac, Windows and Linux</title>
 <meta name="description" content="MyLoDB is a free, open-source database manager for macOS, written in Rust. Quick on huge tables, and it asks before it does anything you cannot undo. Built for people who miss SQLyog on the Mac.">
 <meta name="author" content="Omar Farook Hridoy">
 <meta name="theme-color" content="#eef0f6">
@@ -12,7 +12,7 @@
 <link rel="canonical" href="https://farookhridoy.github.io/mylodb/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="MyLoDB">
-<meta property="og:title" content="MyLoDB: a MySQL, MariaDB, PostgreSQL and SQLite manager for Mac and Windows">
+<meta property="og:title" content="MyLoDB: a MySQL, MariaDB, PostgreSQL and SQLite manager for Mac, Windows and Linux">
 <meta property="og:description" content="Quick on huge tables, and it asks before it does anything you cannot undo. Free and open source.">
 <meta property="og:url" content="https://farookhridoy.github.io/mylodb/">
 <meta property="og:image" content="https://farookhridoy.github.io/mylodb/img/og.png">
@@ -29,9 +29,9 @@
   "@type": "SoftwareApplication",
   "name": "MyLoDB",
   "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "macOS (Apple Silicon and Intel), Windows 10 and 11",
-  "description": "An open-source MySQL, MariaDB, PostgreSQL and SQLite manager for macOS and Windows.",
-  "softwareVersion": "0.13.0",
+  "operatingSystem": "macOS (Apple Silicon and Intel), Windows 10 and 11, Linux",
+  "description": "An open-source MySQL, MariaDB, PostgreSQL and SQLite manager for macOS, Windows and Linux.",
+  "softwareVersion": "0.14.0",
   "license": "https://www.apache.org/licenses/LICENSE-2.0",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
   "author": { "@type": "Person", "name": "Omar Farook Hridoy", "url": "https://farookhridoy.com" },
@@ -66,13 +66,14 @@
     <div class="wrap hero-in">
       <div class="hero-copy">
         <h1>The database manager for people who miss SQLyog.</h1>
-        <p class="lede">MyLoDB works with MySQL, MariaDB, PostgreSQL and SQLite files on your Mac or Windows PC. It stays quick on tables with millions of rows, and it asks before it does anything you cannot undo.</p>
+        <p class="lede">MyLoDB works with MySQL, MariaDB, PostgreSQL and SQLite files on your Mac, Windows or Linux computer. It stays quick on tables with millions of rows, and it asks before it does anything you cannot undo.</p>
         <p class="cta">
           <a class="btn primary" id="dl-arm" href="https://github.com/farookhridoy/mylodb/releases/latest">Download for Apple Silicon</a>
           <a class="btn" id="dl-intel" href="https://github.com/farookhridoy/mylodb/releases/latest">Download for Intel</a>
           <a class="btn" id="dl-win" href="https://github.com/farookhridoy/mylodb/releases/latest">Download for Windows</a>
+          <a class="btn" href="#download">Linux</a>
         </p>
-        <p class="fine" id="dl-meta">Version <span data-version>0.13.0</span>. Free and open source under Apache-2.0. It updates itself, and it sends no telemetry.</p>
+        <p class="fine" id="dl-meta">Version <span data-version>0.14.0</span>. Free and open source under Apache-2.0. It updates itself, and it sends no telemetry.</p>
       </div>
 
       <div class="stage" aria-label="A demonstration of the review dialog">
@@ -119,7 +120,7 @@
   </section>
 
   <section class="tested wrap" aria-label="Supported databases">
-    <p>Tested in CI against MySQL 8.0, 8.4 and 9, MariaDB 10.11 and 11.4, and PostgreSQL 13, 16 and 18. Opens and edits SQLite files. Apple Silicon, Intel and Windows (64-bit).</p>
+    <p>Tested in CI against MySQL 8.0, 8.4 and 9, MariaDB 10.11 and 11.4, and PostgreSQL 13, 16 and 18. Opens and edits SQLite files. Runs on Apple Silicon and Intel Macs, Windows and Linux (64-bit).</p>
   </section>
 
   <section id="features" class="features">
@@ -259,23 +260,28 @@
   <section id="download" class="download">
     <div class="wrap dl-in">
       <div class="dl-main">
-      <h2>Download MyLoDB <span data-version>0.13.0</span></h2>
+      <h2>Download MyLoDB <span data-version>0.14.0</span></h2>
       <p class="lede">Free, and open source under Apache-2.0. Not sure which Mac you have? Open the Apple menu and choose About This Mac: <i>Chip: Apple M…</i> means Apple Silicon, <i>Processor: Intel…</i> means Intel.</p>
       <div class="dl-pair">
         <a class="dl-tile" id="dl-arm-2" href="https://github.com/farookhridoy/mylodb/releases/latest">
           <b>Apple Silicon</b>
           <span>For M1 and later</span>
-          <code data-file="aarch64">MyLoDB_0.13.0_aarch64.dmg</code>
+          <code data-file="aarch64">MyLoDB_0.14.0_aarch64.dmg</code>
         </a>
         <a class="dl-tile" id="dl-intel-2" href="https://github.com/farookhridoy/mylodb/releases/latest">
           <b>Intel</b>
           <span>For Macs with an Intel processor</span>
-          <code data-file="x64">MyLoDB_0.13.0_x64.dmg</code>
+          <code data-file="x64">MyLoDB_0.14.0_x64.dmg</code>
         </a>
         <a class="dl-tile" id="dl-win-2" href="https://github.com/farookhridoy/mylodb/releases/latest">
           <b>Windows</b>
           <span>Windows 10 and 11, 64-bit</span>
-          <code data-file="win">MyLoDB_0.13.0_x64-setup.exe</code>
+          <code data-file="win">MyLoDB_0.14.0_x64-setup.exe</code>
+        </a>
+        <a class="dl-tile" id="dl-linux-2" href="https://github.com/farookhridoy/mylodb/releases/latest">
+          <b>Linux</b>
+          <span>AppImage for most distributions, 64-bit</span>
+          <code data-file="linux">MyLoDB_0.14.0_amd64.AppImage</code>
         </a>
       </div>
       <p class="fine" id="dl-detail">Each file has a SHA-256 checksum next to it on the <a href="https://github.com/farookhridoy/mylodb/releases/latest" id="dl-rel">release page</a>.</p>
@@ -293,6 +299,10 @@
         <p>The Windows installer is not signed with a paid certificate yet. If Windows says it protected your PC, click <b>More info</b>, then <b>Run anyway</b>. Saved passwords go in the Windows Credential Manager, and the app updates itself like the Mac one.</p>
       </div>
       <div class="gate">
+        <h3>On Linux there is also a .deb and an .rpm.</h3>
+        <p>For Ubuntu 22.04, Debian 12 and Fedora or later, on the <a href="https://github.com/farookhridoy/mylodb/releases/latest">release page</a>. <a href="https://github.com/farookhridoy/mylodb/blob/main/docs/INSTALL.md#linux">How to install</a>. The Linux build is new: please report what does not work.</p>
+      </div>
+      <div class="gate">
         <h3>The first launch shows a macOS warning. That is expected.</h3>
         <p>MyLoDB is not signed with a paid Apple Developer certificate yet. Nothing is wrong with your download, and you do this once:</p>
         <ol>
@@ -303,7 +313,7 @@
         <p>Prefer Terminal? <code>xattr -dr com.apple.quarantine /Applications/MyLoDB.app</code></p>
         <p>macOS also asks for your login keychain password the first time MyLoDB reads a saved connection password. Choose <b>Always Allow</b> and it stays quiet until the next update.</p>
       </div>
-      <p class="fine">After that, MyLoDB looks for new versions by itself (Help, then Check for Updates). Copies older than 0.4.0 cannot do this yet, so install the latest version by hand once. Passwords live in the macOS Keychain. You can also <a href="https://github.com/farookhridoy/mylodb#build-it-yourself">build it from source</a>.</p>
+      <p class="fine">After that, MyLoDB looks for new versions by itself (Help, then Check for Updates). Copies older than 0.4.0 cannot do this yet, so install the latest version by hand once. Passwords live in your system's password store. You can also <a href="https://github.com/farookhridoy/mylodb#build-it-yourself">build it from source</a>.</p>
       </div>
     </div>
   </section>
@@ -315,6 +325,10 @@
         <p class="fine">Every version, with its known limits, is in the <a href="https://github.com/farookhridoy/mylodb/blob/main/CHANGELOG.md">changelog</a>.</p>
       </div>
       <ol class="log" tabindex="0" role="region" aria-label="Release notes, scrollable">
+        <li>
+          <h3>0.14.0 <time datetime="2026-12-27">27 Dec 2026</time></h3>
+          <p>MyLoDB now runs on Linux, as a .deb, an .rpm and an AppImage. Passwords go in GNOME Keyring or KWallet, and scheduled jobs can run while it is closed. The Linux build is new and less tested than the others.</p>
+        </li>
         <li>
           <h3>0.13.0 <time datetime="2026-12-26">26 Dec 2026</time></h3>
           <p>PostgreSQL gets nearly everything MySQL has: backup and restore, table designer, functions and triggers, roles, server tools with logs and replication, Explain and Profile, index advisor, schema and data compare, and scheduled imports. Mistakes are underlined as you type. The warning before a dangerous statement sees more of them, on every engine.</p>
@@ -400,7 +414,7 @@
       <h2>Where it stands</h2>
       <ul class="plain">
         <li><b>Databases:</b> MySQL and MariaDB are the main event. MySQL 5.7 is not supported. SQLite works. PostgreSQL has nearly everything MySQL has; backups use the PostgreSQL programs you install. SQL Server is designed (see the <a href="https://github.com/farookhridoy/mylodb/blob/main/docs/ENGINE_ABSTRACTION.md">engine notes</a>) but not built.</li>
-        <li><b>Not yet:</b> SQL Server, a build signed with an Apple certificate, and a Linux version.</li>
+        <li><b>Not yet:</b> SQL Server, a build signed with an Apple certificate, and Linux on ARM.</li>
         <li>The <a href="https://github.com/farookhridoy/mylodb/blob/main/docs/ROADMAP.md">roadmap</a> and the <a href="https://github.com/farookhridoy/mylodb/blob/main/docs/MANUAL.md">user manual</a> are in the repository. Bug reports and ideas are welcome as <a href="https://github.com/farookhridoy/mylodb/issues" rel="noopener">GitHub issues</a>.</li>
       </ul>
     </div>

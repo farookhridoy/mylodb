@@ -9,7 +9,7 @@ set -eu
 REPO="farookhridoy/mylodb"
 DEST="${MYLODB_DEST:-/Applications}"
 
-[ "$(uname -s)" = "Darwin" ] || { echo "MyLoDB is a macOS app." >&2; exit 1; }
+[ "$(uname -s)" = "Darwin" ] || { echo "This script is for macOS. For Windows and Linux see https://github.com/$REPO/blob/main/docs/INSTALL.md" >&2; exit 1; }
 case "$(uname -m)" in
   arm64) ARCH="aarch64" ;;
   x86_64) ARCH="x64" ;;

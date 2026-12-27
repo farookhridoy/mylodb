@@ -103,7 +103,10 @@ fn candidates() -> Vec<PathBuf> {
     } else {
         versions_in("/Applications/Postgres.app/Contents/Versions", &mut out);
         versions_in("/Users/Shared/DBngin/postgresql", &mut out);
-        versions_in("/usr/lib/postgresql", &mut out);
+        versions_in("/usr/lib/postgresql", &mut out); // Debian, Ubuntu
+        for entry in std::fs::read_dir("/usr").into_iter().flatten().flatten() { // postgresql.org's packages for Fedora and Red Hat
+            if entry.file_name().to_string_lossy().starts_with("pgsql-") { out.push(entry.path().join("bin")); }
+        }
         for brew in ["/opt/homebrew/opt", "/usr/local/opt"] {
             for entry in std::fs::read_dir(brew).into_iter().flatten().flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();

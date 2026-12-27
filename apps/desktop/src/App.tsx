@@ -1211,7 +1211,7 @@ export default function App() {
         if (e.key === "F4") openTable(selectedDb, selectedTable, undefined, "properties"); else renameTable(selectedDb, selectedTable);
         return;
       }
-      // ⌘ on a Mac, Ctrl on Windows (the shortcuts list shows ⌘; on Windows read it as Ctrl)
+      // ⌘ on a Mac, Ctrl on Windows and Linux (the shortcuts list shows ⌘; read it as Ctrl there)
       const mod = e.metaKey || (!/Mac/i.test(navigator.platform) && e.ctrlKey);
       if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen(true); return; }
       if (mod && e.key === ",") { e.preventDefault(); setPrefsOpen(true); return; }

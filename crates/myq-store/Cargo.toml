@@ -23,5 +23,9 @@ keyring = { version = "3", features = ["apple-native"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 
+# Secret Service (GNOME Keyring, KWallet). D-Bus is compiled in, so building needs no extra system package
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
+
 [dev-dependencies]
 tempfile = "3"

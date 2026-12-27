@@ -82,7 +82,6 @@ advisor, server charts, JSON import, colour themes, the audit log and scheduled 
 
 | Item | Phase |
 |---|---|
-| **A Linux build** | 26 |
 | **SQL Server** support | 15 |
 | Forward design: edit the ER diagram and get the DDL | 17 |
 | XLSX and XML import; saved, re-runnable transfer configurations outside scheduled jobs | 16 |
@@ -123,7 +122,7 @@ advisor, server charts, JSON import, colour themes, the audit log and scheduled 
 
 What is left of these phases is in the *Nice to have* list above; the only release blocker is signing and notarisation (phase 19).
 
-### Phases 19 to 25: from the comparison with industrial tools (added at 0.5.0)
+### Phases 19 to 26: from the comparison with industrial tools (added at 0.5.0)
 
 Compared with DataGrip, DBeaver, Navicat, SQLyog and Workbench, these are the gaps, in the order that pays off most. Tick them off one release at a time. Rows that need money or a paid account are marked.
 
@@ -136,6 +135,7 @@ Compared with DataGrip, DBeaver, Navicat, SQLyog and Workbench, these are the ga
 | 23 ✅ | **SQLite completed** | Table designer, export from a table, cancel a running query, `VACUUM` and integrity check | Done: a table designer (in-place changes, or a rebuild in one transaction; generated columns included), export of a table or query in every format, cancel for a running query, integrity and foreign key checks, `VACUUM`, `ANALYZE`, `REINDEX`, and scheduled backups of a file (`VACUUM INTO`) |
 | 24 ✅ | **PostgreSQL** | Connect, browse, run SQL, grid with edits, export. The `Backend` trait and `Capabilities` already exist, so this is the first engine that reuses them | Done: connections (SSH, SSL), SQL with cancel and timeout, data grid with edits, export, read-only connections. **Part two** (0.13.0): table designer, functions, procedures and triggers, Explain and Analyze, backup and restore through `pg_dump` / `pg_restore` / `psql`. **Part three** (0.13.0): CSV and JSON import, server tools, roles and privileges, Schemas and Structure pages, keyset paging, PostgreSQL editor colouring and formatting. **Part four** (0.13.0): Profile, error underlining, data search, ER diagram, query builder, schema and data compare, schema copy, scheduled imports. **Part five** (0.13.0): sequences, types and extensions, where used, row estimates, index advisor, logs, replication, schema compare beyond tables |
 | 25 ✅ | **Sync and teams** | Data compare and sync, copy a database between connections, export and import connections and snippets as a file (team sharing without a server), an audit log file | Done: **data compare and sync** (by key, one transaction, any two MySQL/MariaDB connections), **copy a database** between connections, **share file** of connections and snippets (no passwords), and an **audit log file** of changes (off until turned on) |
+| 26 🟡 | **Linux** | `.deb`, `.rpm` and AppImage for 64-bit Intel and AMD | Built, and the real app is driven on a virtual screen in CI. Open: trying it on a real desktop, the website, the first release with it. ARM is not planned yet |
 
 Not planned for now: a stored-procedure debugger, an extension API, SSO and LDAP.
 

@@ -35,7 +35,7 @@ const SECTIONS: Section[] = [
         <li>Choose the <b>Environment</b> (Development, Staging or Production) on the Safety tab. Production connections get a red band and extra confirmations.</li>
         <li>Save. The connection opens on the server <b>Home</b> page with a query tab beside it.</li>
       </ol>
-      <p>Passwords are stored in the macOS Keychain, never in the app's own database or in logs.</p>
+      <p>Passwords are stored in the system's password store (macOS Keychain, Windows Credential Manager, GNOME Keyring or KWallet), never in the app's own database or in logs.</p>
       <Shot src={shot_connDialog} alt="The new connection dialog" />
       <Shot src={shot_connSafety} alt="The Safety tab: environment, read-only, time limit" />
       <Shot src={shot_tour} alt="The quick tour" />
@@ -202,7 +202,7 @@ const SECTIONS: Section[] = [
       <ul>
         <li><b>Toggle Sidebar</b> (<K>⌘B</K>) hides or shows the object tree, to give a wide table more room. The same button sits before the Home tab.</li>
         <li><b>Theme: System, Light, Dark</b> switch the look at once. Named colour themes are in Settings.</li>
-        <li><b>Window</b> is the standard macOS menu: minimize, zoom, full screen, close.</li>
+        <li><b>Window</b> is the standard menu: minimize, zoom, full screen, close. Linux has no Window menu; use the buttons of the window.</li>
         <li><b>Help</b>: User Manual (this window), Quick Tour, Keyboard Shortcuts (<K>⌘/</K>), Check for Updates… and About.</li>
       </ul>
     </>) },
@@ -281,8 +281,8 @@ const SECTIONS: Section[] = [
     <>
       <p>Passwords for saved connections (database, SSH password, SSH key passphrase) are never stored in MyLoDB's own database. Where they go is your choice, under <b>Settings → Security → Saved passwords</b>.</p>
       <ul>
-        <li><b>macOS Keychain</b> (the default). Convenient. Because MyLoDB is not signed with a paid Apple certificate, macOS asks for your login password again for each saved connection after an update. Choose <b>Always Allow</b> to quiet it for that version.</li>
-        <li><b>Encrypted file</b>. Choose a master password (at least 8 characters). Every saved password moves out of the Keychain into one encrypted file in MyLoDB's data folder, and the Keychain copies are removed. You type the master password once per session and there are no Keychain prompts. The file uses XChaCha20-Poly1305 with a key made from your password by Argon2id, and it never leaves your Mac.</li>
+        <li><b>macOS Keychain</b> (the default). Convenient. Because MyLoDB is not signed with a paid Apple certificate, macOS asks for your login password again for each saved connection after an update. Choose <b>Always Allow</b> to quiet it for that version. On Windows this is the <b>Credential Manager</b>, on Linux <b>GNOME Keyring</b> or <b>KWallet</b>; if none is running, use the encrypted file.</li>
+        <li><b>Encrypted file</b>. Choose a master password (at least 8 characters). Every saved password moves out of the Keychain into one encrypted file in MyLoDB's data folder, and the Keychain copies are removed. You type the master password once per session and there are no Keychain prompts. The file uses XChaCha20-Poly1305 with a key made from your password by Argon2id, and it never leaves your computer.</li>
       </ul>
       <p>With the encrypted file, MyLoDB asks for the master password when it starts, or when you open a connection while it is still locked. Press Esc to skip; the question comes back when a connection needs a password.</p>
       <ul>
@@ -309,7 +309,7 @@ const SECTIONS: Section[] = [
         <li><b>Restore / run script</b>: choose a <code>.sql</code> file, a zip or a folder of .sql files and the database to run in. <b>Preview script</b> counts and shows the first statements without running anything. Then <b>Run script…</b>, which asks to confirm. Options: stop at the first error, and disable foreign key checks. The file is streamed from disk, so a multi-gigabyte dump works.</li>
         <li><b>Scheduled jobs</b> (<b>File → Scheduled Jobs…</b>): a job makes a backup, exports the result of a SELECT (CSV, JSON, Excel and more) or imports a file, every day, every week or every few hours. Backups and exports go into a folder you choose, keeping only the last N (older files of that job are deleted; other files are never touched). <b>Run now</b> tests a job, and each job has a log.</li>
         <li><b>Scheduled imports</b> (MySQL and MariaDB): a CSV, TSV or JSON file goes into a table, columns matched by the names in its first row (or its keys). A bad row stops the import and nothing changes. <i>Replace the table's rows</i> deletes and loads in one transaction; it is refused for a table that foreign keys point at, and an empty file changes nothing. A <code>.sql</code> script (or a <code>.zip</code> of scripts) runs statement by statement and stops at the first error; what ran before it stays. By default a job does nothing when the file has not changed. Read-only connections refuse imports.</li>
-        <li><b>Run jobs while MyLoDB is closed</b>: switch it on in the same window (macOS and Windows). Your computer then checks every 5 minutes while you are logged in; the computer must be on. If your passwords are in the encrypted file, jobs that need one wait until you open MyLoDB and unlock it. With it off, a missed run happens when you open MyLoDB again.</li>
+        <li><b>Run jobs while MyLoDB is closed</b>: switch it on in the same window (macOS, Windows, and Linux with systemd). Your computer then checks every 5 minutes while you are logged in; the computer must be on. If your passwords are in the encrypted file, jobs that need one wait until you open MyLoDB and unlock it. With it off, a missed run happens when you open MyLoDB again.</li>
         <li><b>Share connections and snippets</b> (<b>File → Export / Import Connections and Snippets…</b>): one file for a colleague. <b>Passwords are never written</b>; they type each once. Importing skips connections and snippets you already have and renames name clashes.</li>
         <li><b>Compare data</b> (<b>Database → Compare Data of Two Tables…</b>, or right-click a table): pick a source and a target table, on any two open MySQL or MariaDB connections. The rows are matched on the primary key (or columns you choose). You see how many are identical, different, only in the source or only in the target, a sample of each, and the exact SQL that would make the target match. <b>Make the target match…</b> asks first, runs everything in one transaction (nothing changes if a statement fails) and, on a production connection, asks you to type the table name. Deleting the rows only the target has is a separate tick. Both tables are read into memory (up to a million rows each): add a condition for larger ones.</li>
         <li><b>Copy a database to another connection</b> (right-click a database → <i>Copy to another connection…</i>): the tables, views and rows are dumped and run on the target, under the same or a new name. Tables of the same name in the target are replaced, and you must confirm that first. Views and triggers are pointed at the new database name.</li>
@@ -334,7 +334,7 @@ const SECTIONS: Section[] = [
         <li><b>Theme</b>: System, Light, Dark, or a colour theme: Monokai, GitHub Dark and Light, Dracula, One Dark, Nord, Solarized Dark and Light, Tokyo Night. The SQL editor takes the theme's syntax colours.</li>
         <li><b>Fonts</b> for the interface, sidebar, data grid and query editor, each with its own family, size and weight.</li>
         <li><b>Syntax colours</b>: keep the theme's own, or force Multi-colour, Solarized or High contrast in the editor.</li>
-        <li><b>Saved passwords</b>: keep them in the macOS Keychain or in an encrypted file behind a master password. See Saved passwords.</li>
+        <li><b>Saved passwords</b>: keep them in the system's password store or in an encrypted file behind a master password. See Saved passwords.</li>
       </ul>
       <Shot src={shot_preferences} alt="Settings" />
       <Shot src={shot_darkTheme} alt="The dark theme" />
@@ -354,7 +354,7 @@ const SECTIONS: Section[] = [
   { id: "help", title: "Troubleshooting", body: (
     <>
       <ul>
-        <li><b>Windows: "Windows protected your PC"</b> on first run: the installer is not signed with a paid certificate. Click <b>More info</b>, then <b>Run anyway</b>. Shortcuts shown with ⌘ use <b>Ctrl</b> on Windows.</li>
+        <li><b>Windows: "Windows protected your PC"</b> on first run: the installer is not signed with a paid certificate. Click <b>More info</b>, then <b>Run anyway</b>. Shortcuts shown with ⌘ use <b>Ctrl</b> on Windows and Linux.</li>
         <li><b>"Apple could not verify MyLoDB"</b> on first launch: the app is not signed with a paid certificate. Click <b>Done</b>, then <b>System Settings → Privacy &amp; Security → Open Anyway</b>. Or run <code>xattr -dr com.apple.quarantine /Applications/MyLoDB.app</code>.</li>
         <li><b>Cannot connect</b>: check host and port, the user's allowed host, and the SSL mode. <b>Test</b> in the connection dialog shows the exact server message.</li>
         <li><b>Only one database is listed</b>: the connection has <i>Show all databases</i> off (shared hosting). Turn it on in the connection dialog.</li>

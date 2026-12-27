@@ -145,7 +145,7 @@ Version **0.13.0** adds nearly everything MySQL had to PostgreSQL: backup and re
 
 ## Build it yourself
 
-You need Rust, Node.js 20 or later, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system (macOS or Windows).
+You need Rust, Node.js 20 or later, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system (macOS, Windows or Linux).
 
 ```sh
 cd apps/desktop

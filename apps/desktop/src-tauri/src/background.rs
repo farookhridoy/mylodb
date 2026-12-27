@@ -1,5 +1,6 @@
 //! Running scheduled jobs while MyLoDB is closed: the system's own scheduler starts `MyLoDB --run-due-jobs` every few minutes. On
-//! macOS that is a LaunchAgent in the user's Library, on Windows a task in the Task Scheduler. Nothing needs administrator rights.
+//! macOS that is a LaunchAgent in the user's Library, on Windows a task in the Task Scheduler, on Linux a systemd
+//! timer of the user. Nothing needs administrator rights.
 
 use std::path::{Path, PathBuf};
 
@@ -8,6 +9,7 @@ pub const RUN_ARG: &str = "--run-due-jobs";
 pub const EVERY_MINUTES: u32 = 5;
 const LABEL: &str = "dev.mylodb.app.jobs";
 const TASK: &str = "MyLoDB Scheduled Jobs";
+const UNIT: &str = "mylodb-jobs";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Status {
@@ -49,6 +51,43 @@ pub fn task_args(exe: &Path) -> Vec<String> {
     ["/Create", "/F", "/SC", "MINUTE", "/MO", &EVERY_MINUTES.to_string(), "/TN", TASK, "/TR", &format!("\"{}\" {RUN_ARG}", exe.display())].iter().map(|s| s.to_string()).collect()
 }
 
+/// A word of a systemd command line: quoted, with the characters systemd would expand doubled.
+fn systemd_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"))
+}
+
+/// The systemd user service that runs the check once.
+pub fn service_unit(exe: &Path) -> String {
+    format!("[Unit]\nDescription=MyLoDB scheduled jobs\n\n[Service]\nType=oneshot\nExecStart={} {RUN_ARG}\n", systemd_quote(&exe.to_string_lossy()))
+}
+
+/// The systemd timer that starts the service every few minutes.
+pub fn timer_unit() -> String {
+    format!("[Unit]\nDescription=Check for due MyLoDB jobs\n\n[Timer]\nOnCalendar=*:0/{EVERY_MINUTES}\n\n[Install]\nWantedBy=timers.target\n")
+}
+
+fn unit_dir() -> Result<PathBuf, String> {
+    // systemd ignores a relative XDG_CONFIG_HOME, and so do we
+    if let Some(d) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|d| d.is_absolute()) {
+        return Ok(d.join("systemd/user"));
+    }
+    let home = std::env::var_os("HOME").ok_or("no home folder")?;
+    Ok(PathBuf::from(home).join(".config/systemd/user"))
+}
+
+/// Whether systemd runs this computer (some distributions use another init system).
+fn has_systemd() -> bool {
+    cfg!(target_os = "linux") && Path::new("/run/systemd/system").exists()
+}
+
+/// The program to start later. An AppImage runs from a folder that is gone once it closes, so its own file is what counts.
+fn program() -> Result<PathBuf, String> {
+    if cfg!(target_os = "linux") {
+        if let Some(image) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) { return Ok(image); }
+    }
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
 /// A copy opened straight from the disk image (or moved aside by macOS) will not be there later.
 pub fn stable_location(exe: &Path) -> Result<(), String> {
     let p = exe.to_string_lossy();
@@ -83,9 +122,9 @@ pub fn status() -> Status {
     } else if cfg!(windows) {
         run("schtasks", &["/Query", "/TN", TASK]).is_ok()
     } else {
-        false
+        has_systemd() && run("systemctl", &["--user", "--quiet", "is-enabled", &format!("{UNIT}.timer")]).is_ok()
     };
-    Status { supported: cfg!(any(target_os = "macos", windows)), enabled, every_minutes: EVERY_MINUTES }
+    Status { supported: cfg!(any(target_os = "macos", windows)) || has_systemd(), enabled, every_minutes: EVERY_MINUTES }
 }
 
 fn user_domain() -> Result<String, String> {
@@ -93,8 +132,34 @@ fn user_domain() -> Result<String, String> {
     Ok(format!("gui/{}", String::from_utf8_lossy(&out.stdout).trim()))
 }
 
+/// Write the two units and start the timer, or stop it and remove them.
+fn set_systemd(enabled: bool, exe: &Path) -> Result<(), String> {
+    let dir = unit_dir()?;
+    let (service, timer) = (dir.join(format!("{UNIT}.service")), dir.join(format!("{UNIT}.timer")));
+    let name = format!("{UNIT}.timer");
+    let remove = || {
+        let _ = run("systemctl", &["--user", "disable", "--now", &name]);
+        for f in [&service, &timer] {
+            match std::fs::remove_file(f) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", f.display())),
+                _ => {}
+            }
+        }
+        run("systemctl", &["--user", "daemon-reload"])
+    };
+    if !enabled { return remove(); }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let start = || {
+        std::fs::write(&service, service_unit(exe)).map_err(|e| e.to_string())?;
+        std::fs::write(&timer, timer_unit()).map_err(|e| e.to_string())?;
+        run("systemctl", &["--user", "daemon-reload"])?;
+        run("systemctl", &["--user", "enable", "--now", &name])
+    };
+    start().inspect_err(|_| { let _ = remove(); })
+}
+
 pub fn set(enabled: bool) -> Result<Status, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = program()?;
     if cfg!(target_os = "macos") {
         let path = agent_path()?;
         let domain = user_domain()?;
@@ -119,19 +184,27 @@ pub fn set(enabled: bool) -> Result<Status, String> {
         } else if status().enabled {
             run("schtasks", &["/Delete", "/F", "/TN", TASK])?;
         }
+    } else if has_systemd() {
+        set_systemd(enabled, &exe)?;
     } else {
-        return Err("Running jobs while MyLoDB is closed is available on macOS and Windows.".into());
+        return Err("Running jobs while MyLoDB is closed needs systemd, which this computer does not use.".into());
     }
     Ok(status())
 }
 
-/// After the app moved (an install in another folder), point the existing macOS agent at this copy.
+/// After the app moved (an install in another folder), point the existing macOS agent or systemd service at this copy.
 pub fn repair() {
-    if !cfg!(target_os = "macos") { return; }
-    let (Ok(path), Ok(exe)) = (agent_path(), std::env::current_exe()) else { return };
+    if !cfg!(any(target_os = "macos", target_os = "linux")) { return; }
+    let Ok(exe) = program() else { return };
+    let (path, want) = if cfg!(target_os = "macos") {
+        (agent_path(), plist(&exe))
+    } else {
+        (unit_dir().map(|d| d.join(format!("{UNIT}.service"))), service_unit(&exe))
+    };
+    let Ok(path) = path else { return };
     // a development build must not take over the installed app's agent
     if cfg!(debug_assertions) || stable_location(&exe).is_err() { return; }
-    if std::fs::read_to_string(&path).is_ok_and(|have| have != plist(&exe)) {
+    if std::fs::read_to_string(&path).is_ok_and(|have| have != want) {
         let _ = set(true);
     }
 }
@@ -152,6 +225,13 @@ mod tests {
         let a = task_args(Path::new("C:\\Program Files\\MyLoDB\\mylodb.exe"));
         assert_eq!(a.last().unwrap(), "\"C:\\Program Files\\MyLoDB\\mylodb.exe\" --run-due-jobs");
         assert!(a.windows(2).any(|w| w == ["/MO", "5"]));
+    }
+
+    #[test]
+    fn the_systemd_service_quotes_the_path() {
+        let s = service_unit(Path::new("/home/a b/50%/$x/My\"LoDB.AppImage"));
+        assert!(s.contains("ExecStart=\"/home/a b/50%%/$$x/My\\\"LoDB.AppImage\" --run-due-jobs\n"), "{s}");
+        assert!(timer_unit().contains("OnCalendar=*:0/5\n"));
     }
 
     #[test]

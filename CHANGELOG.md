@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+**Added**
+* **MyLoDB for Linux** (64-bit Intel and AMD): a `.deb` for Ubuntu 22.04, Debian 12 and later, an `.rpm` for Fedora, and an AppImage for the rest. Saved passwords go in GNOME Keyring or KWallet (or the encrypted password file), and scheduled jobs run while MyLoDB is closed through a systemd timer. Shortcuts shown with ⌘ use Ctrl.
+
+**Fixed**
+* Settings → Security names the password store of your system. Windows was told about the macOS Keychain.
+* A new connection whose password could not be saved stayed in the list, so pressing Save again added it twice.
+
 ## 0.13.0 (2026-12-26)
 
 PostgreSQL gets nearly everything MySQL has: backup, table designer, server tools, compare and more.

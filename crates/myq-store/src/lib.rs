@@ -18,6 +18,8 @@ pub enum Error {
     Sqlite(#[from] rusqlite::Error),
     #[error("keychain: {0}")]
     Keychain(#[from] keyring::Error),
+    #[error("The password cannot be saved: no password store (GNOME Keyring or KWallet) is running on this computer. Start one, or keep passwords in an encrypted file: Settings, Security, Saved passwords.")]
+    NoPasswordStore,
     #[error("stored SSH settings are unreadable: {0}")]
     Json(#[from] serde_json::Error),
     /// The passwords are in the encrypted file and it has not been unlocked in this run. The text starts with a code the window looks for.
@@ -59,7 +61,7 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, id: i64, slot: Slot) -> Result<()>;
 }
 
-/// The macOS Keychain (and its equivalents). Each secret is read from the system store once per run and kept in memory afterwards:
+/// The macOS Keychain, the Windows Credential Manager or the Secret Service of a Linux desktop. Each secret is read from the system store once per run and kept in memory afterwards:
 /// every read of an item the app is not yet trusted for shows the system's password prompt, so re-reading on each connect or switch
 /// would ask again and again. `set` and `delete` keep the copy in step.
 #[derive(Default)]
@@ -68,9 +70,15 @@ pub struct Keychain {
 }
 const SERVICE: &str = "dev.mylodb.connection";
 
+/// Linux only: no password store answers (no GNOME Keyring or KWallet running). Nothing can be saved in it, so there is nothing to
+/// read or remove either, and connections without a password must keep working. A store that is there but locked is another error.
+fn no_store(e: &keyring::Error) -> bool {
+    cfg!(target_os = "linux") && matches!(e, keyring::Error::PlatformFailure(_))
+}
+
 impl SecretStore for Keychain {
     fn set(&self, id: i64, slot: Slot, secret: &str) -> Result<()> {
-        keyring::Entry::new(SERVICE, &slot.account(id))?.set_password(secret)?;
+        keyring::Entry::new(SERVICE, &slot.account(id))?.set_password(secret).map_err(|e| if no_store(&e) { Error::NoPasswordStore } else { e.into() })?;
         self.cache.lock().unwrap().insert((id, slot), Some(secret.to_string()));
         Ok(())
     }
@@ -81,6 +89,7 @@ impl SecretStore for Keychain {
         let found = match keyring::Entry::new(SERVICE, &slot.account(id))?.get_password() {
             Ok(p) => Some(p),
             Err(keyring::Error::NoEntry) => None,
+            Err(e) if no_store(&e) => return Ok(None), // not remembered: the store may start later
             Err(e) => return Err(e.into()),
         };
         self.cache.lock().unwrap().insert((id, slot), found.clone());
@@ -89,6 +98,7 @@ impl SecretStore for Keychain {
     fn delete(&self, id: i64, slot: Slot) -> Result<()> {
         match keyring::Entry::new(SERVICE, &slot.account(id))?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(e) if no_store(&e) => {}
             Err(e) => return Err(e.into()),
         }
         self.cache.lock().unwrap().insert((id, slot), None);
@@ -320,6 +330,18 @@ impl Store {
                 self.db.last_insert_rowid()
             }
         };
+        if let Err(e) = self.save_secrets(id, c) {
+            // a new connection whose password was refused is not kept: pressing Save again would add it a second time
+            if c.id.is_none() {
+                self.db.execute("DELETE FROM connections WHERE id=?1", params![id])?;
+                for slot in ALL_SLOTS { let _ = self.secrets.delete(id, slot); }
+            }
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    fn save_secrets(&self, id: i64, c: &SavedConnection) -> Result<()> {
         self.set_secret(id, Slot::DbPassword, &c.new_password)?;
         match &c.ssh {
             Some(_) => {
@@ -332,7 +354,7 @@ impl Store {
                 self.secrets.delete(id, Slot::SshPassphrase)?;
             }
         }
-        Ok(id)
+        Ok(())
     }
 
     pub fn list(&self) -> Result<Vec<SavedConnection>> {
@@ -574,6 +596,26 @@ mod tests {
             self.0.lock().unwrap().remove(&(id, slot.account(id)));
             Ok(())
         }
+    }
+
+    /// A password store that is not running.
+    struct Refusing;
+    impl SecretStore for Refusing {
+        fn set(&self, _: i64, _: Slot, _: &str) -> Result<()> { Err(Error::NoPasswordStore) }
+        fn get(&self, _: i64, _: Slot) -> Result<Option<String>> { Ok(None) }
+        fn delete(&self, _: i64, _: Slot) -> Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn a_new_connection_whose_password_is_refused_is_not_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(&d.path().join("s.sqlite"), Box::new(Refusing)).unwrap();
+        assert!(matches!(s.save(&conn("a")), Err(Error::NoPasswordStore)));
+        assert!(s.list().unwrap().is_empty(), "pressing Save again must not add it twice");
+        // without a password it is kept, and a refused password of an existing connection does not remove it
+        let id = s.save(&SavedConnection { new_password: None, ..conn("a") }).unwrap();
+        assert!(s.save(&SavedConnection { id: Some(id), ..conn("a") }).is_err());
+        assert_eq!(s.list().unwrap().len(), 1);
     }
 
     fn conn(name: &str) -> SavedConnection {

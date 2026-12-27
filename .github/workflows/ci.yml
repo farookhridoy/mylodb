@@ -52,7 +52,7 @@ jobs:
           done
           docker exec db sh -c 'if command -v mariadb >/dev/null; then C=mariadb; else C=mysql; fi; $C -uroot -h127.0.0.1 -e "SELECT VERSION()"'
       - name: Test the workspace
-        # the desktop crate needs GTK and WebKit on Linux; it is built and unit tested on macOS below
+        # the desktop crate needs GTK and WebKit on Linux; it is built and tested in its own jobs below
         run: cargo test --workspace --exclude mylodb-desktop --no-fail-fast
         env:
           MYLODB_TEST_HOST: 127.0.0.1
@@ -151,3 +151,31 @@ jobs:
       - run: npm run build
         working-directory: apps/desktop
       - run: cargo test -p mylodb-desktop --lib
+
+  # The desktop shell on Linux: unit tests, then the real app is started on a virtual screen and driven (scripts/linux-check.sh).
+  desktop-linux:
+    name: Desktop build check (Linux)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup
+        with: { test: "true" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npx tauri build --debug --no-bundle
+        working-directory: apps/desktop
+      - run: cargo test -p mylodb-desktop --lib
+      - run: scripts/linux-check.sh target/debug/mylodb-desktop shots
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: linux-screenshots
+          path: shots
+          retention-days: 7
